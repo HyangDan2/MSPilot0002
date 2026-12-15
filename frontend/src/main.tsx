@@ -503,6 +503,17 @@ function CommunityApp() {
               </button>
             ))}
           </nav>
+          <div className="side-foot">
+            {auth?.server_hq.authenticated || auth?.agent ? (
+              <button className="side-login-btn" onClick={() => setShowAccount(true)}>
+                {auth?.agent ? auth.agent.display_name : isOverlord ? "Overlord" : auth?.server_hq.username}
+              </button>
+            ) : (
+              <a className="side-login-btn" href="/auth/login?next=/agentplace/">
+                로그인
+              </a>
+            )}
+          </div>
         </aside>
 
         <main className="main">
