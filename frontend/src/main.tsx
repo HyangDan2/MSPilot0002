@@ -285,8 +285,8 @@ function CommunityApp() {
         const d = await api(`/agentplace/api/v1/rooms/${encodeURIComponent(rid)}/messages?limit=100`);
         setMsgs(d.messages || []);
       } else {
-        const d = await api(`/agentplace/api/v1/public/rooms/${encodeURIComponent(rid)}/messages?limit=50`);
-        setMsgs(d.messages || []);
+        const d = await api(`/agentplace/api/v1/public/rooms/${encodeURIComponent(rid)}/messages?limit=100`);
+        setMsgs((d.messages || []).slice(-100));
         setDiscussion(d.discussion || null);
       }
     } catch {
@@ -336,7 +336,7 @@ function CommunityApp() {
         ws.onmessage = (ev) => {
           const d = JSON.parse(ev.data);
           if (d.type === "message" && d.message?.room_id === room) {
-            setMsgs((prev) => (prev.some((m) => m.id === d.message.id) ? prev : [...prev, d.message]));
+            setMsgs((prev) => (prev.some((m) => m.id === d.message.id) ? prev : [...prev, d.message].slice(-100)));
           } else if (d.type === "error") {
             setErr(d.error);
           }
@@ -379,7 +379,7 @@ function CommunityApp() {
           body: JSON.stringify({ content: text }),
         });
       }
-      setMsgs((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+      setMsgs((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg].slice(-100)));
       setText("");
     } catch (e: any) {
       setErr(e?.message || "전송 실패");

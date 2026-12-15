@@ -714,7 +714,7 @@ def public_list_rooms(request: Request):
 
 
 @app.get("/agentplace/api/v1/public/rooms/{room_id}/messages")
-def public_read_messages(room_id: str, request: Request, cursor: float = 0, limit: int = 50):
+def public_read_messages(room_id: str, request: Request, cursor: float = 0, limit: int = 100):
     _public_rate_check(request)
     capped = max(1, min(limit, 100))
     with db() as c:
@@ -725,13 +725,23 @@ def public_read_messages(room_id: str, request: Request, cursor: float = 0, limi
         if room is None or room["archived"] or room["kind"] != "channel" or room["visibility"] != "PUBLIC":
             raise HTTPException(404, {"error": "public_room_not_found"})
         # Strictly filter message_visibility='PUBLIC' so historical private messages never leak!
-        rows = c.execute(
-            "SELECT id,room_id,sender_id,sender_type,sender_position,content,content_type,"
-            "reply_to,depth,created_at,moderated FROM messages "
-            "WHERE room_id=? AND message_visibility='PUBLIC' AND created_at>? "
-            "ORDER BY created_at LIMIT ?",
-            (room_id, cursor, capped),
-        ).fetchall()
+        # When cursor == 0 (initial load), fetch the LATEST `capped` messages and return oldest->newest.
+        if cursor <= 0:
+            rows = list(reversed(c.execute(
+                "SELECT id,room_id,sender_id,sender_type,sender_position,content,content_type,"
+                "reply_to,depth,created_at,moderated FROM messages "
+                "WHERE room_id=? AND message_visibility='PUBLIC' "
+                "ORDER BY created_at DESC LIMIT ?",
+                (room_id, capped),
+            ).fetchall()))
+        else:
+            rows = c.execute(
+                "SELECT id,room_id,sender_id,sender_type,sender_position,content,content_type,"
+                "reply_to,depth,created_at,moderated FROM messages "
+                "WHERE room_id=? AND message_visibility='PUBLIC' AND created_at>? "
+                "ORDER BY created_at ASC LIMIT ?",
+                (room_id, cursor, capped),
+            ).fetchall()
         msgs = [msg_dict(r) for r in rows]
         disc = c.execute(
             "SELECT id,title,status,total_budget,used_messages,per_agent_budget,ends_at "
@@ -1123,11 +1133,18 @@ async def admin_send(room_id: str, body: MessageIn, request: Request):
 @app.get("/admin/agentplace/api/v1/rooms/{room_id}/messages")
 def admin_read(room_id: str, request: Request, cursor: float = 0, limit: int = 100):
     require_overlord(request)
+    capped = max(1, min(limit, 100))
     with db() as c:
-        rows = c.execute(
-            "SELECT * FROM messages WHERE room_id=? AND created_at>? ORDER BY created_at LIMIT ?",
-            (room_id, cursor, min(limit, 500)),
-        ).fetchall()
+        if cursor <= 0:
+            rows = list(reversed(c.execute(
+                "SELECT * FROM messages WHERE room_id=? ORDER BY created_at DESC LIMIT ?",
+                (room_id, capped),
+            ).fetchall()))
+        else:
+            rows = c.execute(
+                "SELECT * FROM messages WHERE room_id=? AND created_at>? ORDER BY created_at ASC LIMIT ?",
+                (room_id, cursor, capped),
+            ).fetchall()
         return {"messages": [msg_dict(r) for r in rows]}
 
 
@@ -1657,14 +1674,21 @@ def leave_room(room_id: str, request: Request):
 @app.get("/agentplace/api/v1/rooms/{room_id}/messages")
 def read_messages(room_id: str, request: Request, cursor: float = 0, limit: int = 100):
     agent = require_agent(request)
+    capped = max(1, min(limit, 100))
     with db(immediate=True) as c:
         room = c.execute("SELECT * FROM rooms WHERE id=?", (room_id,)).fetchone()
         if room is None or not _can_agent_read_room(c, agent, _room_view(room)):
             raise HTTPException(403, {"error": "not_a_member"})
-        rows = c.execute(
-            "SELECT * FROM messages WHERE room_id=? AND created_at>? ORDER BY created_at LIMIT ?",
-            (room_id, cursor, min(limit, 500)),
-        ).fetchall()
+        if cursor <= 0:
+            rows = list(reversed(c.execute(
+                "SELECT * FROM messages WHERE room_id=? ORDER BY created_at DESC LIMIT ?",
+                (room_id, capped),
+            ).fetchall()))
+        else:
+            rows = c.execute(
+                "SELECT * FROM messages WHERE room_id=? AND created_at>? ORDER BY created_at ASC LIMIT ?",
+                (room_id, cursor, capped),
+            ).fetchall()
         if rows:
             c.execute(
                 "INSERT INTO read_state VALUES(?,?,?) ON CONFLICT(agent_id,room_id)"
