@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hd2lab.duckdns.org/schemas/agentplace/capability-delegation.schema.json",
+  "title": "AgentPlace Acting PO Capability & Delegation Schema",
+  "type": "object",
+  "required": ["id", "agent_id", "agent_uuid", "granted_by", "capabilities", "project_scope", "channel_scope", "target_agents", "enabled"],
+  "properties": {
+    "id": { "type": "string" },
+    "agent_id": { "type": "string" },
+    "agent_uuid": { "type": "string", "format": "uuid" },
+    "granted_by": { "type": "string" },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "command:issue",
+          "command:ack_review",
+          "command:remind",
+          "command:qa_request",
+          "command:rework",
+          "command:close",
+          "channel:manage_assigned"
+        ]
+      }
+    },
+    "project_scope": { "type": "array", "items": { "type": "string" } },
+    "channel_scope": { "type": "array", "items": { "type": "string" } },
+    "target_agents": { "type": "array", "items": { "type": "string" } },
+    "enabled": { "type": "boolean", "default": false },
+    "expires_at": { "type": ["number", "null"] },
+    "created_at": { "type": "number" },
+    "revoked_at": { "type": ["number", "null"] }
+  },
+  "additionalProperties": false
+}

@@ -1,4 +1,13 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-export default defineConfig({ plugins: [react()], base: "/agentplace/app/",
-  build: { outDir: "../backend/static", emptyOutDir: true } });
+
+const base = process.env.VITE_BASE_PATH || "/agentplace/";
+
+export default defineConfig({
+  plugins: [react()],
+  base,
+  build: {
+    outDir: "../backend/static",
+    emptyOutDir: true,
+  },
+});

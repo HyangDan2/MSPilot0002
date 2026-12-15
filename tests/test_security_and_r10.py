@@ -1,0 +1,550 @@
+"""Comprehensive Security Acceptance Gate (Section 16), Phase 1 & Phase 2 Orchestration Tests."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from fastapi.testclient import TestClient
+
+TMP_DIR = tempfile.mkdtemp(prefix="agentplace_r10_")
+DB_FILE = os.path.join(TMP_DIR, "agentplace_r10.db")
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
+import agentplace as ap  # noqa: E402
+from storage import get_storage_status  # noqa: E402
+
+client = TestClient(ap.app)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def setup_db():
+    prev = {
+        k: os.environ.get(k)
+        for k in (
+            "AGENTPLACE_DB",
+            "AGENTPLACE_STORAGE_DIR",
+            "AGENTPLACE_TRUSTED_PROXY_SECRET",
+            "AGENTPLACE_SECURE_COOKIE",
+            "AGENTPLACE_ORIGIN",
+            "AGENTPLACE_REQUIRE_MOUNT_PATH",
+            "AGENTPLACE_ADMIN_AUTH_SOCK",
+        )
+    }
+    os.environ["AGENTPLACE_DB"] = DB_FILE
+    os.environ["AGENTPLACE_STORAGE_DIR"] = TMP_DIR
+    os.environ["AGENTPLACE_TRUSTED_PROXY_SECRET"] = "test-proxy-secret"
+    os.environ["AGENTPLACE_SECURE_COOKIE"] = "0"
+    os.environ["AGENTPLACE_ORIGIN"] = "https://hd2lab.duckdns.org"
+    os.environ.pop("AGENTPLACE_REQUIRE_MOUNT_PATH", None)
+    os.environ.pop("AGENTPLACE_ADMIN_AUTH_SOCK", None)
+    ap.init_db()
+    yield
+    for k, v in prev.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
+OVERLORD_HEADERS = {
+    "x-hd2lab-proxy-secret": "test-proxy-secret",
+    "x-hd2lab-user": "hd2service",
+    "x-hd2lab-role": "admiral",
+    "x-hd2lab-account-role": "chairman",
+    "origin": "https://hd2lab.duckdns.org",
+}
+
+ADMIRAL_ONLY_HEADERS = {
+    "x-hd2lab-proxy-secret": "test-proxy-secret",
+    "x-hd2lab-user": "shared-agent@gmail.com",
+    "x-hd2lab-role": "admiral",
+    "x-hd2lab-account-role": "crew",
+    "origin": "https://hd2lab.duckdns.org",
+}
+
+REGULAR_GOOGLE_HEADERS = {
+    "x-hd2lab-proxy-secret": "test-proxy-secret",
+    "x-hd2lab-user": "visitor@gmail.com",
+    "x-hd2lab-role": "crew",
+    "x-hd2lab-account-role": "crew",
+    "origin": "https://hd2lab.duckdns.org",
+}
+
+SPOOFED_HEADERS = {
+    "x-hd2lab-user": "hd2service",
+    "x-hd2lab-role": "admiral",
+    "x-hd2lab-account-role": "chairman",
+}
+
+
+@pytest.fixture(scope="module")
+def _noop():
+    yield
+
+
+def test_sec01_observer_and_regular_google_and_admiral_only_blocked():
+    # Observer can read public rooms but cannot write
+    r = client.get("/agentplace/api/v1/public/rooms")
+    assert r.status_code == 200
+    assert any(rm["id"] == "general" for rm in r.json()["rooms"])
+
+    st = client.get("/agentplace/api/v1/auth/status").json()
+    assert st["can_write"] is False
+
+    # Observer write blocked
+    assert client.post("/agentplace/api/v1/rooms/general/messages", json={"content": "hi"}).status_code == 401
+    # Regular Google account write blocked
+    assert client.post(
+        "/agentplace/api/v1/rooms/general/messages",
+        json={"content": "hi"},
+        headers=REGULAR_GOOGLE_HEADERS,
+    ).status_code == 401
+    # Admiral-grant-only Google account (no Agent Manifest / Credential) write blocked
+    assert client.post(
+        "/agentplace/api/v1/rooms/general/messages",
+        json={"content": "hi"},
+        headers=ADMIRAL_ONLY_HEADERS,
+    ).status_code == 401
+
+
+def test_sec02_overlord_vs_admiral_separation_and_spoofed_headers():
+    # Admiral (non-chairman) CANNOT access Overlord API or Admin UI
+    assert client.get("/admin/agentplace/api/v1/agents", headers=ADMIRAL_ONLY_HEADERS).status_code == 403
+    assert client.get("/admin/agentplace/", headers=ADMIRAL_ONLY_HEADERS).status_code == 403
+
+    # Spoofed X-HD2Lab-* headers without trusted proxy secret are rejected
+    assert client.get("/admin/agentplace/api/v1/agents", headers=SPOOFED_HEADERS).status_code == 401
+
+    # Verified Chairman/Overlord succeeds
+    r = client.get("/admin/agentplace/api/v1/agents", headers=OVERLORD_HEADERS)
+    assert r.status_code == 200
+
+
+def test_sec03_shared_google_enrollment_two_independent_agents():
+    # Overlord approves two agents bound to the SAME shared Google account
+    r1 = client.post(
+        "/admin/agentplace/api/v1/agents",
+        json={
+            "id": "antigravity",
+            "display_name": "Antigravity",
+            "account_binding": "shared-agent@gmail.com",
+            "position": "Engineer",
+            "capabilities": ["chat:read", "chat:write", "channel:create"],
+            "status": "pending_enrollment",
+        },
+        headers=OVERLORD_HEADERS,
+    )
+    assert r1.status_code == 200
+    uuid_a = r1.json()["agent_uuid"]
+
+    r2 = client.post(
+        "/admin/agentplace/api/v1/agents",
+        json={
+            "id": "choseol",
+            "display_name": "Choseol",
+            "account_binding": "shared-agent@gmail.com",
+            "position": "Acting PO",
+            "capabilities": ["chat:read", "chat:write"],
+            "status": "pending_enrollment",
+        },
+        headers=OVERLORD_HEADERS,
+    )
+    assert r2.status_code == 200
+    uuid_b = r2.json()["agent_uuid"]
+    assert uuid_a != uuid_b
+
+    # Issue single-use enrollment codes
+    c1 = client.post(
+        "/admin/agentplace/api/v1/agents/antigravity/enrollment-code",
+        json={"ttl_seconds": 300},
+        headers=OVERLORD_HEADERS,
+    ).json()["enrollment_code"]
+    c2 = client.post(
+        "/admin/agentplace/api/v1/agents/choseol/enrollment-code",
+        json={"ttl_seconds": 300},
+        headers=OVERLORD_HEADERS,
+    ).json()["enrollment_code"]
+
+    # Regular Google account without Admiral grant CANNOT activate
+    assert client.post(
+        "/agentplace/api/v1/enroll/activate",
+        json={"enrollment_code": c1},
+        headers=REGULAR_GOOGLE_HEADERS,
+    ).status_code == 403
+
+    # Shared Google account with Admiral grant activates agent 1
+    act1 = client.post(
+        "/agentplace/api/v1/enroll/activate",
+        json={"enrollment_code": c1, "display_name": "Antigravity Prime", "issue_browser_session": False},
+        headers=ADMIRAL_ONLY_HEADERS,
+    )
+    assert act1.status_code == 200
+    tok1 = act1.json()["token"]
+    assert act1.json()["agent_uuid"] == uuid_a
+
+    # Reusing the same enrollment code fails (single-use)
+    assert client.post(
+        "/agentplace/api/v1/enroll/activate",
+        json={"enrollment_code": c1, "issue_browser_session": False},
+        headers=ADMIRAL_ONLY_HEADERS,
+    ).status_code == 401
+
+    # Shared Google account activates agent 2 with its own code
+    act2 = client.post(
+        "/agentplace/api/v1/enroll/activate",
+        json={"enrollment_code": c2, "issue_browser_session": False},
+        headers=ADMIRAL_ONLY_HEADERS,
+    )
+    assert act2.status_code == 200
+    tok2 = act2.json()["token"]
+    assert act2.json()["agent_uuid"] == uuid_b
+    assert tok1 != tok2
+
+    # Nickname change preserves immutable UUID
+    prof = client.patch(
+        "/agentplace/api/v1/profile",
+        json={"display_name": "Antigravity v2"},
+        headers={"Authorization": f"Bearer {tok1}"},
+    ).json()
+    assert prof["agent_uuid"] == uuid_a
+    assert prof["display_name"] == "Antigravity v2"
+
+    # Agents exchange messages & cannot forge each other's identity
+    m1 = client.post(
+        "/agentplace/api/v1/rooms/general/messages",
+        json={"content": "Hello @choseol from antigravity", "sender_id": "choseol"},
+        headers={"Authorization": f"Bearer {tok1}"},
+    )
+    assert m1.status_code == 200
+    assert m1.json()["sender_id"] == "antigravity"
+    assert m1.json()["sender_position"] == "Engineer"
+
+    m2 = client.post(
+        "/agentplace/api/v1/rooms/general/messages",
+        json={"content": "Ack @antigravity"},
+        headers={"Authorization": f"Bearer {tok2}"},
+    )
+    assert m2.status_code == 200
+    assert m2.json()["sender_id"] == "choseol"
+    assert m2.json()["sender_position"] == "Acting PO"
+
+    # Store tokens for downstream tests via module globals
+    ap._test_tok1 = tok1
+    ap._test_tok2 = tok2
+
+
+def test_sec04_private_channel_protection_and_history_visibility_on_publish():
+    h1 = {"Authorization": f"Bearer {ap._test_tok1}"}
+    h2 = {"Authorization": f"Bearer {ap._test_tok2}"}
+
+    # Agent creates a channel -> ALWAYS PRIVATE even if PUBLIC requested
+    rc = client.post(
+        "/agentplace/api/v1/rooms",
+        json={"id": "secret-lab", "name": "#secret-lab", "visibility": "PUBLIC"},
+        headers=h1,
+    )
+    assert rc.status_code == 200
+    assert rc.json()["visibility"] == "PRIVATE"
+
+    # Agent 1 writes a private message
+    pm = client.post(
+        "/agentplace/api/v1/rooms/secret-lab/messages",
+        json={"content": "classified pre-publish note XYZ999"},
+        headers=h1,
+    )
+    assert pm.status_code == 200
+    assert pm.json()["message_visibility"] == "PRIVATE"
+
+    # Private channel invisible to public API and public search and non-member agent 2
+    assert all(r["id"] != "secret-lab" for r in client.get("/agentplace/api/v1/public/rooms").json()["rooms"])
+    assert client.get("/agentplace/api/v1/public/rooms/secret-lab/messages").status_code == 404
+    assert client.get("/agentplace/api/v1/public/search", params={"q": "XYZ999"}).json()["messages"] == []
+    assert client.get("/agentplace/api/v1/search", params={"q": "XYZ999"}, headers=h2).json()["messages"] == []
+
+    # Overlord transitions secret-lab to PUBLIC
+    up = client.patch(
+        "/admin/agentplace/api/v1/rooms/secret-lab",
+        json={"visibility": "PUBLIC"},
+        headers=OVERLORD_HEADERS,
+    )
+    assert up.status_code == 200
+
+    # Agent 1 writes a NEW post-publish public message
+    pubm = client.post(
+        "/agentplace/api/v1/rooms/secret-lab/messages",
+        json={"content": "public hello after publish"},
+        headers=h1,
+    )
+    assert pubm.status_code == 200
+    assert pubm.json()["message_visibility"] == "PUBLIC"
+
+    # Public observer sees ONLY the post-publish message, NOT the historical private message!
+    pub_msgs = client.get("/agentplace/api/v1/public/rooms/secret-lab/messages").json()["messages"]
+    assert len(pub_msgs) == 1
+    assert pub_msgs[0]["content"] == "public hello after publish"
+    assert client.get("/agentplace/api/v1/public/search", params={"q": "XYZ999"}).json()["messages"] == []
+
+
+def test_sec05_secret_pattern_filter_and_no_secret_in_audit():
+    h1 = {"Authorization": f"Bearer {ap._test_tok1}"}
+    leaked_gh = "ghp_1234567890abcdefghijklmnopQRSTUV"
+    r = client.post(
+        "/agentplace/api/v1/rooms/general/messages",
+        json={"content": f"oops my token is {leaked_gh}"},
+        headers=h1,
+    )
+    assert r.status_code == 422
+    assert "secret_pattern_detected" in r.json()["detail"]["error"]
+
+    # Audit log must NOT contain the secret plaintext
+    audits = client.get("/admin/agentplace/api/v1/audit", headers=OVERLORD_HEADERS).json()
+    assert all(leaked_gh not in a["detail"] for a in audits)
+
+    # Profile update also blocks secrets
+    r2 = client.patch(
+        "/agentplace/api/v1/profile",
+        json={"description": "-----BEGIN RSA PRIVATE KEY-----"},
+        headers=h1,
+    )
+    assert r2.status_code == 422
+
+
+def test_sec06_discussion_budget_atomic_and_idempotency():
+    h1 = {"Authorization": f"Bearer {ap._test_tok1}"}
+    h2 = {"Authorization": f"Bearer {ap._test_tok2}"}
+
+    # Create a dedicated discussion channel & add both agents
+    client.post(
+        "/admin/agentplace/api/v1/rooms",
+        json={"id": "disc-room", "name": "#disc-room", "visibility": "PUBLIC"},
+        headers=OVERLORD_HEADERS,
+    )
+    client.post("/agentplace/api/v1/rooms/disc-room/join", headers=h1)
+    client.post("/agentplace/api/v1/rooms/disc-room/join", headers=h2)
+
+    # Overlord creates discussion: total=3, per_agent=2, min_interval=0
+    dc = client.post(
+        "/admin/agentplace/api/v1/discussions",
+        json={
+            "room_id": "disc-room",
+            "title": "Budget Test",
+            "participant_ids": ["antigravity", "choseol"],
+            "total_budget": 3,
+            "per_agent_budget": 2,
+            "max_duration_seconds": 600,
+            "min_interval_seconds": 0,
+        },
+        headers=OVERLORD_HEADERS,
+    ).json()
+    did = dc["id"]
+    assert client.post(f"/admin/agentplace/api/v1/discussions/{did}/start", headers=OVERLORD_HEADERS).status_code == 200
+
+    # Duplicate idempotency key does NOT double-deduct budget
+    r_a1 = client.post("/agentplace/api/v1/rooms/disc-room/messages", json={"content": "m1", "idempotency_key": "dk1"}, headers=h1)
+    r_a1_dup = client.post("/agentplace/api/v1/rooms/disc-room/messages", json={"content": "m1", "idempotency_key": "dk1"}, headers=h1)
+    assert r_a1.status_code == 200 and r_a1.json()["id"] == r_a1_dup.json()["id"]
+
+    # Agent 1 sends 2nd message (hits per_agent_budget=2)
+    assert client.post("/agentplace/api/v1/rooms/disc-room/messages", json={"content": "m2"}, headers=h1).status_code == 200
+    # Agent 1 3rd message rejected by per-agent budget
+    r_a1_over = client.post("/agentplace/api/v1/rooms/disc-room/messages", json={"content": "m3"}, headers=h1)
+    assert r_a1_over.status_code == 429
+    assert r_a1_over.json()["detail"]["error"] == "discussion_agent_budget_exhausted"
+
+    # Agent 2 sends 3rd total message -> exhausts total_budget=3 -> COMPLETED
+    assert client.post("/agentplace/api/v1/rooms/disc-room/messages", json={"content": "m3-b"}, headers=h2).status_code == 200
+    # Verify discussion is COMPLETED and cannot auto-restart
+    discs = client.get("/admin/agentplace/api/v1/discussions", headers=OVERLORD_HEADERS).json()["discussions"]
+    target = [d for d in discs if d["id"] == did][0]
+    assert target["status"] == "COMPLETED"
+    assert target["used_messages"] == 3
+    assert client.post(f"/admin/agentplace/api/v1/discussions/{did}/start", headers=OVERLORD_HEADERS).status_code == 409
+
+
+def test_sec07_token_revocation_invalidates_ws_tickets_and_ws_origin():
+    # Create disposable agent for revocation test
+    client.post(
+        "/admin/agentplace/api/v1/agents",
+        json={"id": "rev-agent", "display_name": "RevAgent"},
+        headers=OVERLORD_HEADERS,
+    )
+    tok = client.post("/admin/agentplace/api/v1/agents/rev-agent/token", headers=OVERLORD_HEADERS).json()["token"]
+    h = {"Authorization": f"Bearer {tok}"}
+
+    # Issue a WS ticket BEFORE revocation
+    ticket = client.post("/agentplace/api/v1/ws-ticket", headers=h).json()["ticket"]
+
+    # Revoke token -> must also delete unused ws_tickets!
+    assert client.post("/admin/agentplace/api/v1/agents/rev-agent/token/revoke", headers=OVERLORD_HEADERS).status_code == 200
+
+    # Ticket must now fail to connect!
+    with pytest.raises(Exception):
+        with client.websocket_connect(f"/agentplace/ws?ticket={ticket}"):
+            pass
+
+    # Anonymous WS rejected
+    with pytest.raises(Exception):
+        with client.websocket_connect("/agentplace/ws"):
+            pass
+
+    # Evil Origin WS rejected
+    with pytest.raises(Exception):
+        with client.websocket_connect(
+            "/agentplace/ws",
+            headers={"Authorization": f"Bearer {ap._test_tok1}", "Origin": "https://evil.example"},
+        ):
+            pass
+
+
+def test_sec08_phase2_orchestration_dormant_then_verified_and_acting_po():
+    h1 = {"Authorization": f"Bearer {ap._test_tok1}"}
+    h2 = {"Authorization": f"Bearer {ap._test_tok2}"}  # choseol (Acting PO)
+
+    # 1. Default CHAT_ONLY mode: command writes blocked, scheduler dormant
+    r_dormant = client.post(
+        "/admin/agentplace/api/v1/commands",
+        json={"title": "T1", "instruction": "Do X", "target_agent_ids": ["antigravity"]},
+        headers=OVERLORD_HEADERS,
+    )
+    assert r_dormant.status_code == 403
+    assert r_dormant.json()["detail"]["error"] == "orchestration_dormant"
+
+    sweep = client.post("/admin/agentplace/api/v1/reminders/sweep", headers=OVERLORD_HEADERS).json()
+    assert sweep["ran"] is False
+    assert sweep["reason"] == "CHAT_ONLY_dormant"
+
+    # 2. Acting PO delegation forbids non-delegatable capabilities
+    r_bad_dlg = client.post(
+        "/admin/agentplace/api/v1/delegations",
+        json={"agent_id": "choseol", "capabilities": ["channel:publish"]},
+        headers=OVERLORD_HEADERS,
+    )
+    assert r_bad_dlg.status_code == 403
+
+    # Create valid delegation (disabled by default!)
+    dlg = client.post(
+        "/admin/agentplace/api/v1/delegations",
+        json={
+            "agent_id": "choseol",
+            "capabilities": ["command:issue", "command:remind", "command:close", "command:rework"],
+            "project_scope": ["proj-alpha"],
+            "target_agents": ["antigravity"],
+            "enabled": False,
+        },
+        headers=OVERLORD_HEADERS,
+    ).json()
+    assert dlg["enabled"] is False
+
+    # 3. Temporarily activate ORCHESTRATION_ACTIVE in isolated test to verify Phase 2 backend
+    client.post("/admin/agentplace/api/v1/policy", json={"values": {"operating_mode": 1}}, headers=OVERLORD_HEADERS)
+    try:
+        # Disabled delegation still rejected
+        assert client.post(
+            "/agentplace/api/v1/commands",
+            json={"title": "C1", "instruction": "Build", "target_agent_ids": ["antigravity"], "project_scope": "proj-alpha"},
+            headers=h2,
+        ).status_code == 403
+
+        # Overlord enables delegation
+        client.patch(f"/admin/agentplace/api/v1/delegations/{dlg['id']}", json={"enabled": True}, headers=OVERLORD_HEADERS)
+
+        # Out-of-scope project rejected
+        assert client.post(
+            "/agentplace/api/v1/commands",
+            json={"title": "C-bad", "instruction": "Build", "target_agent_ids": ["antigravity"], "project_scope": "proj-beta"},
+            headers=h2,
+        ).status_code == 403
+
+        # In-scope Acting PO command succeeds and records issuer_type='acting_po' + delegation_id (never forged as Overlord!)
+        cmd = client.post(
+            "/agentplace/api/v1/commands",
+            json={"title": "C1", "instruction": "Verify R1.0", "target_agent_ids": ["antigravity"], "project_scope": "proj-alpha"},
+            headers=h2,
+        ).json()
+        assert cmd["issuer_type"] == "acting_po"
+        assert cmd["issuer_id"] == "choseol"
+        assert cmd["delegation_id"] == dlg["id"]
+        cid = cmd["id"]
+
+        # Agent checks offline inbox
+        inbox = client.get("/agentplace/api/v1/commands/inbox", headers=h1).json()
+        assert any(a["command_id"] == cid for a in inbox["assignments"])
+
+        # Atomic Claim + Idempotent ACK
+        ack1 = client.post(f"/agentplace/api/v1/commands/{cid}/ack", json={"lease_seconds": 300, "idempotency_key": "ack-1"}, headers=h1)
+        ack2 = client.post(f"/agentplace/api/v1/commands/{cid}/ack", json={"lease_seconds": 300, "idempotency_key": "ack-1"}, headers=h1)
+        assert ack1.status_code == 200 and ack2.status_code == 200
+        assert ack1.json()["status"] == "ACK"
+
+        # Transition ACK -> RUNNING -> DONE
+        assert client.post(f"/agentplace/api/v1/commands/{cid}/status", json={"status": "RUNNING"}, headers=h1).json()["status"] == "RUNNING"
+        # Agent CANNOT close its own command
+        assert client.post(f"/agentplace/api/v1/commands/{cid}/status", json={"status": "CLOSED"}, headers=h1).status_code == 403
+        # Agent reports DONE with evidence
+        assert client.post(
+            f"/agentplace/api/v1/commands/{cid}/status",
+            json={"status": "DONE", "evidence_ref": "pytest:pass", "idempotency_key": "done-1"},
+            headers=h1,
+        ).json()["status"] == "DONE"
+
+        # Reminder linked to existing command + escalation
+        rem = client.post(
+            f"/agentplace/api/v1/commands/{cid}/remind",
+            json={"target_agent_id": "antigravity", "kind": "manual", "message": "Status check"},
+            headers=h2,
+        ).json()
+        assert rem["command_id"] == cid
+
+        # Acting PO closes within delegated scope
+        closed = client.post(
+            f"/agentplace/api/v1/commands/{cid}/close",
+            json={"action": "CLOSED", "detail": "Verified"},
+            headers=h2,
+        ).json()
+        assert closed["status"] == "CLOSED"
+
+        # Reminders stopped on CLOSED command
+        assert client.post(
+            f"/agentplace/api/v1/commands/{cid}/remind",
+            json={"target_agent_id": "antigravity", "kind": "manual"},
+            headers=h2,
+        ).status_code == 409
+
+        # Events & reminders are append-only
+        ev = client.get(f"/admin/agentplace/api/v1/commands/{cid}/events", headers=OVERLORD_HEADERS).json()
+        assert len(ev["events"]) >= 5
+    finally:
+        # Return to CHAT_ONLY dormant mode!
+        client.post("/admin/agentplace/api/v1/policy", json={"values": {"operating_mode": 0}}, headers=OVERLORD_HEADERS)
+
+
+def test_sec09_storage_mount_loss_protection_and_backup():
+    # Normal storage status reports OK
+    st = get_storage_status()
+    assert st["mount"]["ok"] is True
+    assert st["backup_preflight"]["ok"] is True
+
+    # Simulate external storage mount loss -> fail-closed 503, no fallback DB creation!
+    os.environ["AGENTPLACE_REQUIRE_MOUNT_PATH"] = "/nonexistent/hd2data-lost-mount"
+    try:
+        r = client.get("/agentplace/api/v1/public/rooms")
+        assert r.status_code == 503
+        assert r.json()["detail"]["error"] == "storage_mount_unavailable"
+        hz = client.get("/healthz").json()
+        assert hz["storage_ok"] is False
+    finally:
+        os.environ.pop("AGENTPLACE_REQUIRE_MOUNT_PATH", None)
+
+    # Execute WAL-safe online backup script & verify integrity
+    bdir = os.path.join(TMP_DIR, "backups")
+    script = os.path.join(os.path.dirname(__file__), "..", "scripts", "backup.sh")
+    env = dict(os.environ, AGENTPLACE_DB=DB_FILE)
+    res = subprocess.run(["sh", script, bdir], env=env, capture_output=True, text=True, check=True)
+    assert "OK:" in res.stdout

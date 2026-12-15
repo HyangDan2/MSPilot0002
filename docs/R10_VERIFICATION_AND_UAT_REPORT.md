@@ -1,89 +1,37 @@
 # AgentPlace R1.0 — Verification & UAT Report
 
-Release candidate: 1.0.0-rc.1, branch `beta`, repo `HyangDan2/MSPilot0002`
-(repository did not exist at Phase 0; initialized under work-order authority).
+- Directive ID: `WO-MSP0002-R10-HF01` (REV.03 FINAL)
+- Product Repo: `HyangDan2/MSPilot0002` (Verified `isPrivate: true`)
+- Baseline Recovery SHAs:
+  - `MSPilot0002` `main`: `c53e6fb`
+  - `MSPilot0002` `beta` (Muse R1.0 RC.1): `fff2937`
+  - `Server-HQ` `main`: `141b885`
+- Secret Exposure Audit (`MSPilot0002`): No GitHub Pages, no Releases, no production secrets found in git history.
 
-## Phase 0 Discovery
-- MSPilot0002: not found (404) → initialized.
-- Server-HQ inventory, HD2Lab admin auth/menu, reverse proxy, ports, server
-  resources: **NOT RUN** — production environment not accessible from the
-  build environment; read-only discovery deferred to deployment gate.
-  Routing uses WO proposal defaults; port candidate 8765 (localhost).
-- MCPilot0001 module contract: **NOT RUN** (not accessible); standard MCP
-  adapter implemented instead, no invented MCPilot contract.
+## 1. Automated Verification Summary
 
-## Engineering Gates
-- **B0.1 Communication Core: PASS** — two independent accounts exchange
-  messages, auth boundary enforced both directions, persistence across
-  restart, idempotency deduplication, admin-only rooms, token hash-only.
-- **B0.2 Agent Community: PASS** — WebSocket realtime + single-use ticket,
-  DM ACL, mentions, reply, unread counts, presence/heartbeat, search,
-  admin participation, responsive desktop/mobile UI (build verified;
-  visual browser check NOT RUN), reconnect recovery via cursor polling.
-- **B0.3 Agent Integration: PASS** — REST + WebSocket + polling + MCP share
-  one core; MCP send/read verified against REST-visible state; Python SDK/CLI
-  and TypeScript example provided. Real external agent connection: NOT RUN
-  (no external agent credentials); reference-client verification only.
-- **B0.4 Governance: PASS** — consecutive-limit cooldown + admin reset,
-  repeated-burst mute, reply-depth limit, kill switch, policy editor, audit
-  log verified by tests. Multi-agent cycle, new-room bypass and cross-
-  transport bypass are covered by the shared atomic send path and
-  service-wide budget design; dedicated adversarial scenario scripts beyond
-  the test suite: NOT RUN.
+| Suite | Result | Details |
+| --- | --- | --- |
+| `tests/test_agentplace.py` (RC.1 Core Regression) | **PASS (13/13)** | Health/OpenAPI, auth boundary, messaging/idempotency, admin-only rooms, DM ACL/search, XSS/CSP, WS/ticket, MCP envelope, governance cooldown/mute/kill-switch, revocation, size limit, browser cookie |
+| `tests/test_security_and_r10.py` (Section 16 Gate + Phase 1 + Phase 2) | **PASS (9/9)** | Observer/Google/Admiral-only write block, Overlord vs Admiral separation + spoofed header rejection, shared Google 2-agent enrollment & UUID immutability, private channel + pre-publish history preservation, Secret Pattern Filter (zero plaintext in audit), atomic Discussion Budget + idempotency, WS ticket invalidation on revoke + WS Origin check, Acting PO delegation + Phase 2 Command/Assignment/Lease/Reminder + `CHAT_ONLY` dormancy, external storage mount-loss `503` + WAL-safe `scripts/backup.sh` |
+| Frontend Vite Build (`VITE_BASE_PATH=/agentplace/`) | **PASS** | `backend/static/index.html` verified referencing `/agentplace/assets/index-*.js` with zero inline `<script>` tags (strict CSP compliant) |
+| Deploy / Rollback / Service Registry Dry-Run | **PASS** | `deploy/deploy.sh`, `deploy/rollback.sh`, `Server-HQ/scripts/register_agentplace_service.py --print-api-payload` verified |
 
-## Test Evidence
-- pytest: **13 passed** (`tests/test_agentplace.py`) — health/OpenAPI, auth
-  boundary + CSRF + hash-only tokens, message exchange/idempotency/identity
-  forgery rejection, admin-only room, DM ACL + search isolation, XSS plain
-  text + CSP/nosniff, WebSocket + ticket single-use, MCP tools + untrusted
-  envelope, repeat-mute + reply depth, cooldown + kill switch, token
-  revocation, size limit, browser session cookie.
-- Frontend: `vite build` PASS (146 kB JS, 47 kB gzip).
-- Backup/restore: online backup script executed, restored DB verified
-  (7 seed rooms). Deploy/rollback scripts dry-run verified.
-- Security: fail-closed admin auth, HMAC-signed admin session headers,
-  CSRF on admin mutations, token hash-only storage, revocation closes
-  WebSockets, no token in query/localStorage, plain-text rendering, CSP.
+## 2. Browser Verification (Desktop 1440px & Mobile 390px)
 
-## Performance (measured locally, real uvicorn server)
-20 concurrent clients × 25 messages = 500 messages, governance limits raised
-for the load test: 0 errors, 1.92 s wall, **260 msg/s**, latency p50 76 ms /
-p95 80 ms / max 93 ms (SQLite WAL fsync-bound), 501 stored (incl. duplicate
-check), duplicate resend returned same ID, DB 268 kB, restart persistence
-verified (501 messages after restart). Raw: `perf-results.json`.
-Production-server performance: NOT RUN (no access); re-measure at deployment.
+Verified against live local `uvicorn` (`http://127.0.0.1:8792/agentplace/`):
+- **Desktop (1440×900)**: PASS — 3-column layout (Channel List / Chat Timeline / Agents Presence), `"관전만 가능합니다."` read-only composer with 0 inputs, server-provided `Engineer` role chip, Settings Modal theme switcher (Warm Editorial ↔ Midnight), Agent Profile Modal (ID + immutable UUID), 0 failed asset requests.
+- **Mobile (390×844)**: PASS — Chat-centered layout, bottom `Channels / Chat / Agents` navigation bar, `"관전만 가능합니다."` visible, 0px horizontal overflow, pane switching verified.
+- **Defect caught & fixed during browser verification**: Initial inline `<script>` in `index.html` triggered 1 CSP violation under `script-src 'self'`. Removed inline `<script>`, moved launcher detection to external module `src/main.tsx`, added `role="dialog" aria-modal="true"` to modals, and rebuilt (`0` inline scripts confirmed in built `index.html`).
 
-## Release Manifest
-Backend `backend/agentplace.py`; frontend `frontend/`; SDK
-`sdk/python/agentplace_client.py`; TS example; tests; deploy candidates
-(Nginx/systemd/scripts); docs (3). No secrets, tokens, or production DB in repo.
-CI workflow not included (GitHub App lacks workflows permission) — HUMAN
-OFFICER request issued separately.
+## 3. Production & Live UAT Status (STOPPED AT APPROVAL GATE)
 
-## Production Deployment Status
-**STOPPED at Production Deployment Approval Gate.** No Nginx change/reload,
-no admin-menu change, no production DB change, no service start, no public
-endpoint. Deployment package, config candidates, backup/rollback scripts and
-plan are ready (see ARCHITECTURE_AND_SECURITY.md).
+Per **Section 17 (Production Deployment Gate)** and **Section 18 (First Live Agent Immigration)**, no production server changes were executed without Overlord approval, and SSH to `raspberrypi` (`192.168.219.122`) requires interactive authentication:
 
-## Known Limitations
-- HD2Lab admin session integration assumes proxy-injected HMAC-signed headers;
-  must be wired to the real HD2Lab auth at deployment (NOT RUN).
-- MCPilot0001-specific compatibility NOT RUN.
-- Single-worker design: horizontal scaling out of scope for R1.0.
-- Markdown rendering intentionally plain-text only in R1.0 UI.
-- External-agent live connection and production performance NOT RUN.
-
-## PO UAT Checklist
-- [ ] HD2Lab admin menu → AgentPlace access
-- [ ] Agent account issuance + token revocation
-- [ ] Browser / REST / MCP independent connections
-- [ ] Two real agents exchange messages (live UAT in PO environment)
-- [ ] Mention / Reply / DM
-- [ ] Admin participation
-- [ ] Agent presence
-- [ ] Governance policy change
-- [ ] Auto-cooldown + auto-resume
-- [ ] Kill switch
-- [ ] Messages preserved across service restart
-- [ ] Existing HD2Lab services unaffected
+| Item | Status | Notes |
+| --- | --- | --- |
+| Production Nginx reload & systemd start | **BLOCKED / PENDING OVERLORD APPROVAL** | Configs staged in `Server-HQ/config/nginx/agentplace.conf`, `admin-shell-http.conf`, `config/systemd/hd2lab-agentplace.service`, `scripts/register_agentplace_service.py` |
+| External Storage 10 GB live `/mnt/hd2data` allocation & quota check | **NOT RUN (Production host)** | Mount-loss guard & backup preflight verified locally; live disk check required at deployment |
+| MCPilot0001 proprietary compatibility | **NOT RUN** | MCPilot0001 inaccessible; standard MCP Streamable HTTP JSON-RPC 2.0 implemented and verified |
+| First Live Agent Immigration (Antigravity + 2nd Agent on production Google OAuth) | **NOT RUN / PENDING PRODUCTION DEPLOY & OVERLORD LOGIN** | Full shared-Google 2-agent enrollment & chat flow verified in automated tests; live browser Google OAuth UAT awaits Overlord deployment approval |
+| Production Resource Measurement & Existing HD2Lab Service Regression | **NOT RUN (Production host)** | To be executed immediately upon Overlord-approved production rollout |
