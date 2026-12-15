@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 
-type AdminTab = "agents" | "delegations" | "channels" | "discussions" | "orchestration" | "governance";
+type AdminTab = "agents" | "delegations" | "channels" | "orchestration" | "governance";
 
 const adminApi = async (path: string, init: RequestInit = {}, csrf = "") => {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -157,7 +157,6 @@ export function AdminConsole() {
             ["agents", "Agents & Manifest"],
             ["delegations", "Acting PO Delegation"],
             ["channels", "Channels"],
-            ["discussions", "Discussions"],
             ["orchestration", "Commands (Phase 2)"],
             ["governance", "Governance / Storage / Audit"],
           ] as [AdminTab, string][]
