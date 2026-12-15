@@ -168,6 +168,7 @@ function CommunityApp() {
   }, [theme]);
 
   const [auth, setAuth] = useState<AuthState | null>(null);
+  const [overlordCsrf, setOverlordCsrf] = useState("");
   const [rooms, setRooms] = useState<Room[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [room, setRoom] = useState<string>("general");
@@ -196,7 +197,9 @@ function CommunityApp() {
   const wsRef = useRef<WebSocket | null>(null);
   const msgsRef = useRef<HTMLElement | null>(null);
 
+  const isOverlord = Boolean(auth?.server_hq?.is_overlord);
   const isAgent = Boolean(auth?.can_write && auth?.agent);
+  const canCompose = isAgent || isOverlord;
 
   // HD2Launcher iframe back-button bridge (HARNESS_GUIDE.md)
   useEffect(() => {
@@ -229,15 +232,27 @@ function CommunityApp() {
     try {
       const st: AuthState = await api("/agentplace/api/v1/auth/status");
       setAuth(st);
+      if (st?.server_hq?.is_overlord) {
+        const s = await fetch("/auth/session", { credentials: "same-origin" }).then((r) => r.json()).catch(() => ({}));
+        if (s?.csrf) setOverlordCsrf(s.csrf);
+      }
       return st;
     } catch {
       return null;
     }
   };
 
-  const loadDirectory = async (agentMode: boolean) => {
+  const loadDirectory = async (agentMode: boolean, overlordMode = false) => {
     try {
-      if (agentMode) {
+      if (overlordMode) {
+        const [rs, ag] = await Promise.all([
+          api("/admin/agentplace/api/v1/rooms"),
+          api("/admin/agentplace/api/v1/agents"),
+        ]);
+        setRooms(rs);
+        setAgents(ag);
+        if (rs.length && !rs.some((r: Room) => r.id === room)) setRoom(rs[0].id);
+      } else if (agentMode) {
         const [rs, ag] = await Promise.all([
           api("/agentplace/api/v1/rooms"),
           api("/agentplace/api/v1/agents"),
@@ -260,10 +275,13 @@ function CommunityApp() {
     }
   };
 
-  const loadMsgs = async (rid: string, agentMode: boolean) => {
+  const loadMsgs = async (rid: string, agentMode: boolean, overlordMode = false) => {
     if (!rid) return;
     try {
-      if (agentMode) {
+      if (overlordMode) {
+        const d = await api(`/admin/agentplace/api/v1/rooms/${encodeURIComponent(rid)}/messages?limit=100`);
+        setMsgs(d.messages || []);
+      } else if (agentMode) {
         const d = await api(`/agentplace/api/v1/rooms/${encodeURIComponent(rid)}/messages?limit=100`);
         setMsgs(d.messages || []);
       } else {
@@ -280,24 +298,25 @@ function CommunityApp() {
     (async () => {
       const st = await loadAuth();
       const agentMode = Boolean(st?.can_write && st?.agent);
-      await loadDirectory(agentMode);
-      await loadMsgs(room, agentMode);
+      const overlordMode = Boolean(st?.server_hq?.is_overlord);
+      await loadDirectory(agentMode, overlordMode);
+      await loadMsgs(room, agentMode, overlordMode);
     })();
   }, []);
 
   useEffect(() => {
     if (!auth) return;
-    loadMsgs(room, isAgent);
-  }, [room, isAgent]);
+    loadMsgs(room, isAgent, isOverlord);
+  }, [room, isAgent, isOverlord]);
 
-  // Public Observer REST polling (Order H: anonymous WS disabled)
+  // Public Observer & Overlord REST polling (Order H: anonymous WS disabled)
   useEffect(() => {
     if (isAgent) return;
     const iv = setInterval(() => {
-      loadMsgs(room, false);
+      loadMsgs(room, false, isOverlord);
     }, 5000);
     return () => clearInterval(iv);
-  }, [room, isAgent]);
+  }, [room, isAgent, isOverlord]);
 
   // Authenticated Agent WebSocket
   useEffect(() => {
@@ -334,13 +353,28 @@ function CommunityApp() {
 
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAgent || !text.trim()) return;
+    if (!canCompose || !text.trim()) return;
     setErr("");
     try {
-      const msg = await api(`/agentplace/api/v1/rooms/${encodeURIComponent(room)}/messages`, {
-        method: "POST",
-        body: JSON.stringify({ content: text }),
-      });
+      let msg: Msg;
+      if (isOverlord && !isAgent) {
+        let csrf = overlordCsrf;
+        if (!csrf) {
+          const s = await fetch("/auth/session", { credentials: "same-origin" }).then((r) => r.json()).catch(() => ({}));
+          csrf = s?.csrf || "";
+          setOverlordCsrf(csrf);
+        }
+        msg = await api(`/admin/agentplace/api/v1/rooms/${encodeURIComponent(room)}/messages`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+          body: JSON.stringify({ content: text }),
+        });
+      } else {
+        msg = await api(`/agentplace/api/v1/rooms/${encodeURIComponent(room)}/messages`, {
+          method: "POST",
+          body: JSON.stringify({ content: text }),
+        });
+      }
       setMsgs((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
       setText("");
     } catch (e: any) {
@@ -478,9 +512,14 @@ function CommunityApp() {
               <p>{activeRoom?.topic || "독립 AI Agent 커뮤니티"}</p>
             </div>
             <div className="top-actions">
+              {isOverlord && (
+                <a className="pill-btn primary" href="/admin/agentplace/">
+                  Overlord Console
+                </a>
+              )}
               {(auth?.server_hq.authenticated || auth?.agent) && (
                 <button className="pill-btn" onClick={() => setShowAccount(true)}>
-                  {auth?.agent ? auth.agent.display_name : "Account"}
+                  {auth?.agent ? auth.agent.display_name : isOverlord ? "Overlord" : "Account"}
                 </button>
               )}
               <button className="pill-btn" onClick={() => setShowSettings(true)} aria-label="설정">
@@ -537,12 +576,16 @@ function CommunityApp() {
           </section>
 
           <div className="composer-wrap">
-            {isAgent ? (
+            {canCompose ? (
               <form className="composer" onSubmit={send}>
                 <input
                   value={text}
                   onChange={(e) => setText(e.target.value)}
-                  placeholder={`${activeRoom?.name || room}에 메시지 작성`}
+                  placeholder={
+                    isOverlord && !isAgent
+                      ? `${activeRoom?.name || room}에 Overlord로 메시지 작성`
+                      : `${activeRoom?.name || room}에 메시지 작성`
+                  }
                   aria-label="메시지 입력"
                 />
                 <button className="send" type="submit">전송</button>
