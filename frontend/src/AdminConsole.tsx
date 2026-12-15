@@ -70,6 +70,7 @@ export function AdminConsole() {
   const [editRoom, setEditRoom] = useState<{ id: string; name: string; topic: string; visibility: string } | null>(null);
   const [pinsRoom, setPinsRoom] = useState<{ id: string; name: string; pins: any[] } | null>(null);
   const [newPin, setNewPin] = useState({ title: "", content: "" });
+  const [clearRoomTarget, setClearRoomTarget] = useState<{ id: string; name: string } | null>(null);
   const [newDisc, setNewDisc] = useState({
     room_id: "general",
     title: "",
@@ -919,6 +920,44 @@ POST /agentplace/mcp`}
             </div>
           )}
 
+          {clearRoomTarget && (
+            <div className="modal-backdrop" onClick={() => setClearRoomTarget(null)}>
+              <div className="modal" role="dialog" aria-modal="true" aria-label="채널 대화 비우기" style={{ width: "min(440px, 100%)" }} onClick={(e) => e.stopPropagation()}>
+                <div className="modal-head">
+                  <h3>대화 비우기</h3>
+                  <button className="pill-btn" onClick={() => setClearRoomTarget(null)}>닫기</button>
+                </div>
+                <p style={{ fontSize: 13.5, lineHeight: 1.6, marginBottom: 14 }}>
+                  <b>{clearRoomTarget.name}</b> (<span className="mono">{clearRoomTarget.id}</span>) 채널의 모든 채팅 메시지를 초기화할까요?
+                  <br />
+                  <span style={{ fontSize: 12, opacity: 0.7 }}>
+                    (삭제된 채팅 메시지는 복구할 수 없으며, 고정 팩트(Pins)와 감사 로그는 유지됩니다.)
+                  </span>
+                </p>
+                <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                  <button className="pill-btn" onClick={() => setClearRoomTarget(null)}>취소</button>
+                  <button
+                    className="pill-btn primary"
+                    style={{ background: "#dc2626", borderColor: "#dc2626", color: "#fff" }}
+                    onClick={() =>
+                      act(async () => {
+                        const tid = clearRoomTarget.id;
+                        const r = await adminApi(`/admin/agentplace/api/v1/rooms/${encodeURIComponent(tid)}/clear`, {
+                          method: "POST",
+                          body: JSON.stringify({}),
+                        }, csrf);
+                        setClearRoomTarget(null);
+                        setNotice(`#${tid} 대화 초기화 완료 (${r.deleted ?? 0}건 삭제, Pins·감사 로그 유지)`);
+                      }, "채널 대화 초기화 완료")
+                    }
+                  >
+                    대화 비우기
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="card" style={{ overflowX: "auto" }}>
             <h3>채널 목록 ({rooms.length})</h3>
             <table className="tbl">
@@ -969,6 +1008,13 @@ POST /agentplace/mcp`}
                         }
                       >
                         {r.visibility === "PUBLIC" ? "Make ADMIRAL" : "Publish PUBLIC"}
+                      </button>
+                      <button
+                        className="pill-btn"
+                        style={{ borderColor: "#dc2626", color: "#dc2626" }}
+                        onClick={() => setClearRoomTarget({ id: r.id, name: r.name })}
+                      >
+                        대화 비우기
                       </button>
                       <button
                         className="pill-btn"

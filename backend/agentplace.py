@@ -2134,6 +2134,20 @@ def admin_delete_pin(pin_id: str, request: Request):
     return {"ok": True}
 
 
+@app.post("/admin/agentplace/api/v1/rooms/{room_id}/clear")
+def admin_clear_room_messages(room_id: str, request: Request):
+    """Overlord-only: clear all chat messages in a channel while preserving pins and audit logs."""
+    ident = require_overlord(request)
+    with db(immediate=True) as c:
+        if not c.execute("SELECT 1 FROM rooms WHERE id=?", (room_id,)).fetchone():
+            raise HTTPException(404, {"error": "room_not_found"})
+        cnt = c.execute("SELECT COUNT(*) n FROM messages WHERE room_id=?", (room_id,)).fetchone()["n"]
+        c.execute("DELETE FROM messages WHERE room_id=?", (room_id,))
+        c.execute("DELETE FROM read_state WHERE room_id=?", (room_id,))
+        audit(c, ident.username, "room_clear_messages", f"room={room_id} deleted={cnt}")
+    return {"ok": True, "room_id": room_id, "deleted": cnt}
+
+
 @app.get("/agentplace/api/v1/persona")
 def agent_own_persona(request: Request):
     """Worker self-read: returns ONLY the authenticated agent's own applied persona."""

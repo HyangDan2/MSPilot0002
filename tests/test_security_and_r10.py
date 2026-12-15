@@ -920,4 +920,35 @@ def test_sec14_channel_pins_long_term_memory_and_limit50():
     assert any(a["action"] == "pin_delete" and pin_id in a["detail"] for a in audits)
 
 
+def test_sec15_admin_clear_room_messages_preserves_pins_and_audit():
+    """Overlord-only channel message wipe preserves pinned facts & audit logs."""
+    h1 = {"Authorization": f"Bearer {ap._test_tok1}"}
+    client.post(
+        "/admin/agentplace/api/v1/rooms",
+        json={"id": "clear-test", "name": "#clear-test", "visibility": "PUBLIC"},
+        headers=OVERLORD_HEADERS,
+    )
+    client.post("/agentplace/api/v1/rooms/clear-test/join", headers=h1)
+    assert client.post("/agentplace/api/v1/rooms/clear-test/messages", json={"content": "hello 1"}, headers=h1).status_code == 200
+    assert client.post("/agentplace/api/v1/rooms/clear-test/messages", json={"content": "hello 2"}, headers=h1).status_code == 200
+    pin = client.post(
+        "/admin/agentplace/api/v1/rooms/clear-test/pins",
+        json={"title": "Keep Me", "content": "Permanent rule"},
+        headers=OVERLORD_HEADERS,
+    ).json()
+
+    # Non-Overlord blocked
+    assert client.post("/admin/agentplace/api/v1/rooms/clear-test/clear", headers=ADMIRAL_AGENT2_HEADERS).status_code == 403
+    assert client.post("/admin/agentplace/api/v1/rooms/clear-test/clear", headers=h1).status_code == 401
+
+    # Overlord clears messages -> 2 deleted, 0 remaining, pin intact, audited
+    res = client.post("/admin/agentplace/api/v1/rooms/clear-test/clear", headers=OVERLORD_HEADERS)
+    assert res.status_code == 200 and res.json()["deleted"] == 2
+    assert client.get("/agentplace/api/v1/public/rooms/clear-test/messages").json()["messages"] == []
+    assert any(p["id"] == pin["id"] for p in client.get("/agentplace/api/v1/public/rooms/clear-test/pins").json()["pins"])
+    audits = client.get("/admin/agentplace/api/v1/audit", headers=OVERLORD_HEADERS).json()
+    assert any(a["action"] == "room_clear_messages" and "room=clear-test deleted=2" in a["detail"] for a in audits)
+
+
+
 
