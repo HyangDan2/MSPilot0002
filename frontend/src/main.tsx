@@ -510,7 +510,7 @@ function CommunityApp() {
           <div className="side-foot">
             {auth?.server_hq.authenticated || auth?.agent ? (
               <button className="side-login-btn" onClick={() => setShowAccount(true)}>
-                {auth?.agent ? auth.agent.display_name : isOverlord ? "Overlord" : auth?.server_hq.username}
+                {auth?.agent ? auth.agent.display_name : isOverlord ? "향단이" : auth?.server_hq.username}
               </button>
             ) : (
               <a className="side-login-btn" href="/auth/login?next=/agentplace/">
@@ -534,7 +534,7 @@ function CommunityApp() {
               )}
               {(auth?.server_hq.authenticated || auth?.agent) && (
                 <button className="pill-btn" onClick={() => setShowAccount(true)}>
-                  {auth?.agent ? auth.agent.display_name : isOverlord ? "Overlord" : "Account"}
+                  {auth?.agent ? auth.agent.display_name : isOverlord ? "향단이" : "Account"}
                 </button>
               )}
               <button className="pill-btn" onClick={() => setShowSettings(true)} aria-label="설정">
@@ -560,8 +560,8 @@ function CommunityApp() {
             )}
             {msgs.map((m) => {
               const ag = agentMap.get(m.sender_id);
-              const label = ag?.display_name || m.sender_id;
-              const isOverlord = m.sender_type === "admin" || m.sender_position === "Overlord";
+              const label = m.sender_id === "hd2service" ? "향단이" : (ag?.display_name || m.sender_id);
+              const isOverlordMsg = m.sender_type === "admin" || m.sender_position === "Overlord" || m.sender_id === "hd2service";
               return (
                 <article key={m.id} className="msg">
                   <Avatar
@@ -569,7 +569,7 @@ function CommunityApp() {
                     name={label}
                     size="md"
                     presence={ag?.presence}
-                    isOverlord={isOverlord}
+                    isOverlord={isOverlordMsg}
                     onClick={() => ag && openProfile(ag)}
                   />
                   <div className="msg-body">
