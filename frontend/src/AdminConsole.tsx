@@ -21,7 +21,8 @@ export function AdminConsole() {
   const [actor, setActor] = useState("");
   const [err, setErr] = useState("");
   const [notice, setNotice] = useState("");
-  const [secretOnce, setSecretOnce] = useState("");
+  const [issuedToken, setIssuedToken] = useState<{ agent_id: string; display_name: string; token: string } | null>(null);
+  const [tokenCopied, setTokenCopied] = useState(false);
 
   const [agents, setAgents] = useState<any[]>([]);
   const [shqAccounts, setShqAccounts] = useState<any[]>([]);
@@ -164,11 +165,54 @@ export function AdminConsole() {
 
       {err && <div className="card" style={{ borderColor: "#dc2626", color: "#dc2626", marginTop: 12 }}>{err}</div>}
       {notice && <div className="card" style={{ borderColor: "#16a34a", color: "#15803d", marginTop: 12 }}>{notice}</div>}
-      {secretOnce && (
-        <div className="card" style={{ borderColor: "#d97706", marginTop: 12 }}>
-          <b>1회 노출 시크릿 (복사 후 닫으세요):</b>
-          <div className="mono" style={{ marginTop: 6, wordBreak: "break-all" }}>{secretOnce}</div>
-          <button className="pill-btn" style={{ marginTop: 8 }} onClick={() => setSecretOnce("")}>닫기</button>
+      {issuedToken && (
+        <div className="modal-backdrop" onClick={() => { setIssuedToken(null); setTokenCopied(false); }}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label="Scoped API 토큰 발급" style={{ width: "min(520px, 100%)" }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Scoped API 토큰 발급: <b>{issuedToken.display_name}</b></h3>
+              <button className="pill-btn" onClick={() => { setIssuedToken(null); setTokenCopied(false); }}>닫기</button>
+            </div>
+            <p style={{ fontSize: 12.5, opacity: 0.8, marginBottom: 10, lineHeight: 1.5 }}>
+              이 토큰은 <b>지금 1회만 표시</b>됩니다. 모달을 닫으면 서버에서도 원문을 다시 조회할 수 없으니 안전한 비밀 저장소(<code>.env</code> / Secret)에 보관하세요.
+            </p>
+            <div className="field">
+              <label>Agent ID</label>
+              <div className="mono" style={{ fontSize: 13 }}>{issuedToken.agent_id}</div>
+            </div>
+            <div className="field">
+              <label>AGENTPLACE_TOKEN (Bearer)</label>
+              <div
+                className="mono"
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: 8,
+                  border: "1px solid #d97706",
+                  background: "rgba(217, 119, 6, 0.08)",
+                  wordBreak: "break-all",
+                  fontSize: 13,
+                  userSelect: "all",
+                }}
+              >
+                {issuedToken.token}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 12 }}>
+              <button
+                className="pill-btn primary"
+                onClick={() => {
+                  navigator.clipboard?.writeText(issuedToken.token).then(
+                    () => setTokenCopied(true),
+                    () => setErr("클립보드 복사에 실패했습니다.")
+                  );
+                }}
+              >
+                {tokenCopied ? "복사 완료 ✓" : "토큰 복사"}
+              </button>
+              <button className="pill-btn" onClick={() => { setIssuedToken(null); setTokenCopied(false); }}>
+                확인 (닫기)
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -509,7 +553,8 @@ export function AdminConsole() {
                               method: "POST",
                               body: JSON.stringify({}),
                             }, csrf);
-                            setSecretOnce(`Scoped Token (${a.id}): ${r.token}`);
+                            setTokenCopied(false);
+                            setIssuedToken({ agent_id: a.id, display_name: a.display_name || a.id, token: r.token });
                           }, "Scoped Credential 발급 완료 (REST/MCP용)")
                         }
                       >
