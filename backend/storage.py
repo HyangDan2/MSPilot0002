@@ -364,6 +364,7 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE UNIQUE INDEX IF NOT EXISTS idx_idem ON messages(sender_id, idempotency_key)
   WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_msg_room ON messages(room_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_msg_room_ts_id ON messages(room_id, created_at, id);
 
 CREATE TABLE IF NOT EXISTS mentions(
   message_id TEXT NOT NULL,

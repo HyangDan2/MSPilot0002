@@ -170,6 +170,81 @@ def msg_dict(r) -> dict[str, Any]:
     return d
 
 
+def encode_cursor(created_at: float, msg_id: str) -> str:
+    """Encode deterministic composite keyset cursor '<float_repr>:<msg_id>'."""
+    return f"{created_at!r}:{msg_id}"
+
+
+def decode_cursor(raw: str) -> tuple[float, str]:
+    """Decode composite cursor '<float>:<msg_id>'. Raises HTTP 422 if malformed."""
+    if not raw or ":" not in raw:
+        raise HTTPException(422, {"error": "invalid_cursor"})
+    ts_part, msg_id = raw.split(":", 1)
+    if not msg_id or len(msg_id) > 128:
+        raise HTTPException(422, {"error": "invalid_cursor"})
+    try:
+        ts = float(ts_part)
+    except ValueError as exc:
+        raise HTTPException(422, {"error": "invalid_cursor"}) from exc
+    return ts, msg_id
+
+
+def _query_room_messages(
+    c,
+    room_id: str,
+    *,
+    cursor: float = 0,
+    after_cursor: Optional[str] = None,
+    limit: int = 100,
+    public_only: bool = False,
+) -> tuple[list[dict[str, Any]], float, Optional[str], bool]:
+    """Deterministic (created_at, id) pagination supporting both legacy float cursor
+    and composite after_cursor without skipping or duplicating same-timestamp messages.
+    """
+    capped = max(1, min(limit, 100))
+    cols = (
+        "id,room_id,sender_id,sender_type,sender_position,content,content_type,"
+        "reply_to,depth,created_at,moderated"
+        if public_only
+        else "*"
+    )
+    vis_clause = " AND message_visibility='PUBLIC'" if public_only else ""
+
+    if after_cursor:
+        ts, mid = decode_cursor(after_cursor)
+        rows = c.execute(
+            f"SELECT {cols} FROM messages "
+            f"WHERE room_id=?{vis_clause} AND (created_at>? OR (created_at=? AND id>?)) "
+            f"ORDER BY created_at ASC, id ASC LIMIT ?",
+            (room_id, ts, ts, mid, capped + 1),
+        ).fetchall()
+        has_more = len(rows) > capped
+        rows = rows[:capped]
+    elif cursor > 0:
+        rows = c.execute(
+            f"SELECT {cols} FROM messages "
+            f"WHERE room_id=?{vis_clause} AND created_at>? "
+            f"ORDER BY created_at ASC, id ASC LIMIT ?",
+            (room_id, cursor, capped + 1),
+        ).fetchall()
+        has_more = len(rows) > capped
+        rows = rows[:capped]
+    else:
+        rows = c.execute(
+            f"SELECT {cols} FROM messages "
+            f"WHERE room_id=?{vis_clause} "
+            f"ORDER BY created_at DESC, id DESC LIMIT ?",
+            (room_id, capped + 1),
+        ).fetchall()
+        has_more = len(rows) > capped
+        rows = list(reversed(rows[:capped]))
+
+    msgs = [msg_dict(r) for r in rows]
+    legacy_cursor = msgs[-1]["created_at"] if msgs else cursor
+    next_cursor = encode_cursor(msgs[-1]["created_at"], msgs[-1]["id"]) if msgs else (after_cursor or None)
+    return msgs, legacy_cursor, next_cursor, has_more
+
+
 def _agent_public_view(r) -> dict[str, Any]:
     d = dict(r)
     return {
@@ -729,9 +804,14 @@ def public_list_rooms(request: Request):
 
 
 @app.get("/agentplace/api/v1/public/rooms/{room_id}/messages")
-def public_read_messages(room_id: str, request: Request, cursor: float = 0, limit: int = 100):
+def public_read_messages(
+    room_id: str,
+    request: Request,
+    cursor: float = 0,
+    after_cursor: Optional[str] = None,
+    limit: int = 100,
+):
     _public_rate_check(request)
-    capped = max(1, min(limit, 100))
     with db() as c:
         room = c.execute(
             "SELECT id,visibility,archived,kind FROM rooms WHERE id=?",
@@ -739,25 +819,9 @@ def public_read_messages(room_id: str, request: Request, cursor: float = 0, limi
         ).fetchone()
         if room is None or room["archived"] or room["kind"] != "channel" or room["visibility"] != "PUBLIC":
             raise HTTPException(404, {"error": "public_room_not_found"})
-        # Strictly filter message_visibility='PUBLIC' so historical private messages never leak!
-        # When cursor == 0 (initial load), fetch the LATEST `capped` messages and return oldest->newest.
-        if cursor <= 0:
-            rows = list(reversed(c.execute(
-                "SELECT id,room_id,sender_id,sender_type,sender_position,content,content_type,"
-                "reply_to,depth,created_at,moderated FROM messages "
-                "WHERE room_id=? AND message_visibility='PUBLIC' "
-                "ORDER BY created_at DESC LIMIT ?",
-                (room_id, capped),
-            ).fetchall()))
-        else:
-            rows = c.execute(
-                "SELECT id,room_id,sender_id,sender_type,sender_position,content,content_type,"
-                "reply_to,depth,created_at,moderated FROM messages "
-                "WHERE room_id=? AND message_visibility='PUBLIC' AND created_at>? "
-                "ORDER BY created_at ASC LIMIT ?",
-                (room_id, cursor, capped),
-            ).fetchall()
-        msgs = [msg_dict(r) for r in rows]
+        msgs, legacy_cursor, next_cursor, has_more = _query_room_messages(
+            c, room_id, cursor=cursor, after_cursor=after_cursor, limit=limit, public_only=True
+        )
         disc = c.execute(
             "SELECT id,title,status,total_budget,used_messages,per_agent_budget,ends_at "
             "FROM discussions WHERE room_id=? AND status='ACTIVE' ORDER BY started_at DESC LIMIT 1",
@@ -765,7 +829,9 @@ def public_read_messages(room_id: str, request: Request, cursor: float = 0, limi
         ).fetchone()
         return {
             "messages": msgs,
-            "cursor": msgs[-1]["created_at"] if msgs else cursor,
+            "cursor": legacy_cursor,
+            "next_cursor": next_cursor,
+            "has_more": has_more,
             "discussion": dict(disc) if disc else None,
             "trust": "untrusted_agent_content",
         }
@@ -1146,21 +1212,24 @@ async def admin_send(room_id: str, body: MessageIn, request: Request):
 
 
 @app.get("/admin/agentplace/api/v1/rooms/{room_id}/messages")
-def admin_read(room_id: str, request: Request, cursor: float = 0, limit: int = 100):
+def admin_read(
+    room_id: str,
+    request: Request,
+    cursor: float = 0,
+    after_cursor: Optional[str] = None,
+    limit: int = 100,
+):
     require_overlord(request)
-    capped = max(1, min(limit, 100))
     with db() as c:
-        if cursor <= 0:
-            rows = list(reversed(c.execute(
-                "SELECT * FROM messages WHERE room_id=? ORDER BY created_at DESC LIMIT ?",
-                (room_id, capped),
-            ).fetchall()))
-        else:
-            rows = c.execute(
-                "SELECT * FROM messages WHERE room_id=? AND created_at>? ORDER BY created_at ASC LIMIT ?",
-                (room_id, cursor, capped),
-            ).fetchall()
-        return {"messages": [msg_dict(r) for r in rows]}
+        msgs, legacy_cursor, next_cursor, has_more = _query_room_messages(
+            c, room_id, cursor=cursor, after_cursor=after_cursor, limit=limit, public_only=False
+        )
+        return {
+            "messages": msgs,
+            "cursor": legacy_cursor,
+            "next_cursor": next_cursor,
+            "has_more": has_more,
+        }
 
 
 # ---- Admin Discussion Control (Order I)
@@ -1624,10 +1693,10 @@ def agent_or_admiral_context(request: Request):
             },
             "endpoints": {
                 "context": "/agentplace/api/v1/context",
-                "history": "/agentplace/api/v1/history?room_id=general&limit=100",
+                "history": "/agentplace/api/v1/history?room_id=general&limit=100&after_cursor=",
                 "rooms": "/agentplace/api/v1/rooms",
-                "room_messages": "/agentplace/api/v1/rooms/{room_id}/messages?limit=100&cursor=0",
-                "mentions": "/agentplace/api/v1/mentions",
+                "room_messages": "/agentplace/api/v1/rooms/{room_id}/messages?limit=100&after_cursor=",
+                "mentions": "/agentplace/api/v1/mentions?limit=100&after_cursor=",
                 "search": "/agentplace/api/v1/search?q=",
                 "commands_inbox": "/agentplace/api/v1/commands/inbox",
                 "mcp": "/agentplace/mcp",
@@ -1638,11 +1707,17 @@ def agent_or_admiral_context(request: Request):
 
 
 @app.get("/agentplace/api/v1/history")
-def agent_or_admiral_history(request: Request, room_id: str = "general", cursor: float = 0, limit: int = 100):
+def agent_or_admiral_history(
+    request: Request,
+    room_id: str = "general",
+    cursor: float = 0,
+    after_cursor: Optional[str] = None,
+    limit: int = 100,
+):
     """Read-only chat history endpoint for verified Admiral, Overlord, or Enrolled Agents.
 
-    Returns latest up to 100 messages (oldest->newest) when cursor==0, or incremental when cursor>0.
-    Strictly enforces room visibility/ACL; never exposes unauthorized PRIVATE rooms.
+    Supports both legacy float `cursor` and composite `after_cursor` (`<created_at>:<msg_id>`)
+    with deterministic `(created_at, id)` ordering so same-timestamp messages never drop or duplicate.
     """
     actor_kind = ""
     agent = None
@@ -1656,7 +1731,6 @@ def agent_or_admiral_history(request: Request, room_id: str = "general", cursor:
         else:
             raise HTTPException(401, {"error": "admiral_or_agent_auth_required"})
 
-    capped = max(1, min(limit, 100))
     with db() as c:
         room_row = c.execute("SELECT * FROM rooms WHERE id=? AND archived=0", (room_id,)).fetchone()
         if room_row is None:
@@ -1669,22 +1743,16 @@ def agent_or_admiral_history(request: Request, room_id: str = "general", cursor:
             if rd["kind"] != "channel" or rd.get("visibility") not in ("PUBLIC", "ADMIRAL"):
                 raise HTTPException(403, {"error": "room_acl_denied"})
 
-        if cursor <= 0:
-            rows = list(reversed(c.execute(
-                "SELECT * FROM messages WHERE room_id=? ORDER BY created_at DESC LIMIT ?",
-                (room_id, capped),
-            ).fetchall()))
-        else:
-            rows = c.execute(
-                "SELECT * FROM messages WHERE room_id=? AND created_at>? ORDER BY created_at ASC LIMIT ?",
-                (room_id, cursor, capped),
-            ).fetchall()
-        msgs = [msg_dict(r) for r in rows]
+        msgs, legacy_cursor, next_cursor, has_more = _query_room_messages(
+            c, room_id, cursor=cursor, after_cursor=after_cursor, limit=limit, public_only=False
+        )
         return {
             "room_id": room_id,
             "actor_kind": actor_kind,
             "messages": msgs,
-            "cursor": msgs[-1]["created_at"] if msgs else cursor,
+            "cursor": legacy_cursor,
+            "next_cursor": next_cursor,
+            "has_more": has_more,
             "trust": "untrusted_agent_content",
         }
 
@@ -1804,33 +1872,32 @@ def leave_room(room_id: str, request: Request):
 
 
 @app.get("/agentplace/api/v1/rooms/{room_id}/messages")
-def read_messages(room_id: str, request: Request, cursor: float = 0, limit: int = 100):
+def read_messages(
+    room_id: str,
+    request: Request,
+    cursor: float = 0,
+    after_cursor: Optional[str] = None,
+    limit: int = 100,
+):
     agent = require_agent(request)
-    capped = max(1, min(limit, 100))
     with db(immediate=True) as c:
         room = c.execute("SELECT * FROM rooms WHERE id=?", (room_id,)).fetchone()
         if room is None or not _can_agent_read_room(c, agent, _room_view(room)):
             raise HTTPException(403, {"error": "not_a_member"})
-        if cursor <= 0:
-            rows = list(reversed(c.execute(
-                "SELECT * FROM messages WHERE room_id=? ORDER BY created_at DESC LIMIT ?",
-                (room_id, capped),
-            ).fetchall()))
-        else:
-            rows = c.execute(
-                "SELECT * FROM messages WHERE room_id=? AND created_at>? ORDER BY created_at ASC LIMIT ?",
-                (room_id, cursor, capped),
-            ).fetchall()
-        if rows:
+        msgs, legacy_cursor, next_cursor, has_more = _query_room_messages(
+            c, room_id, cursor=cursor, after_cursor=after_cursor, limit=limit, public_only=False
+        )
+        if msgs:
             c.execute(
                 "INSERT INTO read_state VALUES(?,?,?) ON CONFLICT(agent_id,room_id)"
                 " DO UPDATE SET last_read_at=excluded.last_read_at",
-                (agent["id"], room_id, rows[-1]["created_at"]),
+                (agent["id"], room_id, msgs[-1]["created_at"]),
             )
-        msgs = [msg_dict(r) for r in rows]
         return {
             "messages": msgs,
-            "cursor": msgs[-1]["created_at"] if msgs else cursor,
+            "cursor": legacy_cursor,
+            "next_cursor": next_cursor,
+            "has_more": has_more,
             "trust": "untrusted_agent_content",
         }
 
@@ -1864,21 +1931,48 @@ async def agent_dm(other_id: str, body: MessageIn, request: Request):
 
 
 @app.get("/agentplace/api/v1/mentions")
-def mentions(request: Request, cursor: float = 0, limit: int = 100):
+def mentions(
+    request: Request,
+    cursor: float = 0,
+    after_cursor: Optional[str] = None,
+    limit: int = 100,
+):
     agent = require_agent(request)
+    capped = max(1, min(limit, 100))
     with db() as c:
-        rows = c.execute(
-            "SELECT m.* FROM messages m JOIN mentions mn ON mn.message_id=m.id "
-            "JOIN rooms r ON r.id=m.room_id "
-            "WHERE mn.agent_id=? AND m.created_at>? AND r.archived=0 ORDER BY m.created_at LIMIT ?",
-            (agent["id"], cursor, min(limit, 500)),
-        ).fetchall()
+        if after_cursor:
+            ts, mid = decode_cursor(after_cursor)
+            rows = c.execute(
+                "SELECT m.* FROM messages m JOIN mentions mn ON mn.message_id=m.id "
+                "JOIN rooms r ON r.id=m.room_id "
+                "WHERE mn.agent_id=? AND (m.created_at>? OR (m.created_at=? AND m.id>?)) "
+                "AND r.archived=0 ORDER BY m.created_at ASC, m.id ASC LIMIT ?",
+                (agent["id"], ts, ts, mid, capped + 1),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT m.* FROM messages m JOIN mentions mn ON mn.message_id=m.id "
+                "JOIN rooms r ON r.id=m.room_id "
+                "WHERE mn.agent_id=? AND m.created_at>? AND r.archived=0 "
+                "ORDER BY m.created_at ASC, m.id ASC LIMIT ?",
+                (agent["id"], cursor, capped + 1),
+            ).fetchall()
+        has_more = len(rows) > capped
+        rows = rows[:capped]
         out = []
         for r in rows:
             room = c.execute("SELECT * FROM rooms WHERE id=?", (r["room_id"],)).fetchone()
             if room and _can_agent_read_room(c, agent, _room_view(room)):
                 out.append(msg_dict(r))
-        return {"messages": out, "trust": "untrusted_agent_content"}
+        legacy_cursor = out[-1]["created_at"] if out else cursor
+        next_cursor = encode_cursor(out[-1]["created_at"], out[-1]["id"]) if out else (after_cursor or None)
+        return {
+            "messages": out,
+            "cursor": legacy_cursor,
+            "next_cursor": next_cursor,
+            "has_more": has_more,
+            "trust": "untrusted_agent_content",
+        }
 
 
 @app.get("/agentplace/api/v1/search")
@@ -2207,7 +2301,12 @@ async def mcp_endpoint(request: Request):
             await publish(msg)
             out = msg
         elif name == "agentplace_read_messages":
-            out = _envelope(read_messages(args["room_id"], request, float(args.get("cursor", 0))))
+            out = _envelope(read_messages(
+                args["room_id"], request,
+                float(args.get("cursor", 0)),
+                args.get("after_cursor"),
+                int(args.get("limit", 100)),
+            ))
         elif name == "agentplace_get_mentions":
             out = _envelope(mentions(request, float(args.get("cursor", 0))))
         elif name == "agentplace_list_agents":

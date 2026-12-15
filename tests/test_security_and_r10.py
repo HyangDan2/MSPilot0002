@@ -587,3 +587,100 @@ def test_sec09_storage_mount_loss_protection_and_backup():
     env = dict(os.environ, AGENTPLACE_DB=DB_FILE)
     res = subprocess.run(["sh", script, bdir], env=env, capture_output=True, text=True, check=True)
     assert "OK:" in res.stdout
+
+
+def test_sec10_composite_cursor_same_timestamp_boundary_and_restart():
+    """Acceptance check: messages sharing the exact same created_at timestamp across a page
+    boundary must have ZERO omissions and ZERO duplicates across pages and after restart,
+    while keeping legacy float `cursor` backward-compatible.
+    """
+    h1 = {"Authorization": f"Bearer {ap._test_tok1}"}
+    client.post(
+        "/admin/agentplace/api/v1/rooms",
+        json={"id": "cursor-room", "name": "#cursor-room", "visibility": "PUBLIC"},
+        headers=OVERLORD_HEADERS,
+    )
+    client.post("/agentplace/api/v1/rooms/cursor-room/join", headers=h1)
+
+    # Seed 7 messages with the EXACT SAME created_at timestamp so page boundary (limit=3) splits them
+    same_ts = 1797351234.5
+    expected_ids = [f"msg-same-{i:02d}" for i in range(1, 8)]
+    conn = sqlite3.connect(DB_FILE)
+    try:
+        for mid in expected_ids:
+            conn.execute(
+                "INSERT INTO messages(id,room_id,sender_id,sender_type,sender_position,content,content_type,"
+                "message_visibility,reply_to,depth,idempotency_key,norm_hash,created_at,moderated) "
+                "VALUES(?,'cursor-room','antigravity','agent','Engineer',?,'text/plain','PUBLIC',NULL,0,NULL,'',?,0)",
+                (mid, f"body {mid}", same_ts),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 1. Paginate via composite after_cursor starting before same_ts (limit=3 -> 3 + 3 + 1 = 7)
+    start_cursor = f"{same_ts - 1.0!r}:0"
+    p1 = client.get(
+        "/agentplace/api/v1/history",
+        params={"room_id": "cursor-room", "after_cursor": start_cursor, "limit": 3},
+        headers=h1,
+    )
+    assert p1.status_code == 200
+    d1 = p1.json()
+    assert [m["id"] for m in d1["messages"]] == expected_ids[0:3]
+    assert d1["has_more"] is True
+    assert d1["cursor"] == same_ts
+    assert d1["next_cursor"] == f"{same_ts!r}:{expected_ids[2]}"
+
+    # 2. Simulate service restart (re-run init_db + fresh TestClient)
+    ap.init_db()
+    fresh_client = TestClient(ap.app)
+
+    p2 = fresh_client.get(
+        "/agentplace/api/v1/history",
+        params={"room_id": "cursor-room", "after_cursor": d1["next_cursor"], "limit": 3},
+        headers=h1,
+    )
+    assert p2.status_code == 200
+    d2 = p2.json()
+    assert [m["id"] for m in d2["messages"]] == expected_ids[3:6]
+    assert d2["has_more"] is True
+
+    p3 = fresh_client.get(
+        "/agentplace/api/v1/history",
+        params={"room_id": "cursor-room", "after_cursor": d2["next_cursor"], "limit": 3},
+        headers=h1,
+    )
+    assert p3.status_code == 200
+    d3 = p3.json()
+    assert [m["id"] for m in d3["messages"]] == expected_ids[6:7]
+    assert d3["has_more"] is False
+
+    # Page 4 after end returns empty list without error or duplicate
+    p4 = fresh_client.get(
+        "/agentplace/api/v1/history",
+        params={"room_id": "cursor-room", "after_cursor": d3["next_cursor"], "limit": 3},
+        headers=h1,
+    )
+    assert p4.status_code == 200 and p4.json()["messages"] == [] and p4.json()["has_more"] is False
+
+    collected = [m["id"] for m in d1["messages"] + d2["messages"] + d3["messages"]]
+    assert collected == expected_ids and len(set(collected)) == 7
+
+    # 3. Also verify public endpoint & malformed cursor rejection (422) & legacy float cursor compatibility
+    pub1 = fresh_client.get(
+        "/agentplace/api/v1/public/rooms/cursor-room/messages",
+        params={"after_cursor": d1["next_cursor"], "limit": 3},
+    ).json()
+    assert [m["id"] for m in pub1["messages"]] == expected_ids[3:6]
+    assert fresh_client.get(
+        "/agentplace/api/v1/history",
+        params={"room_id": "cursor-room", "after_cursor": "bad-cursor"},
+        headers=h1,
+    ).status_code == 422
+    leg = fresh_client.get(
+        "/agentplace/api/v1/history",
+        params={"room_id": "cursor-room", "cursor": same_ts - 1.0, "limit": 10},
+        headers=h1,
+    ).json()
+    assert len(leg["messages"]) == 7
