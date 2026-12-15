@@ -45,6 +45,7 @@ export function AdminConsole() {
     status: "active",
   });
   const [newRoom, setNewRoom] = useState({ id: "", name: "", topic: "", visibility: "PRIVATE" });
+  const [editRoom, setEditRoom] = useState<{ id: string; name: string; topic: string; visibility: string } | null>(null);
   const [newDisc, setNewDisc] = useState({
     room_id: "general",
     title: "",
@@ -410,8 +411,9 @@ export function AdminConsole() {
           <div className="card">
             <h3>채널 생성</h3>
             <div className="grid-2">
+              <div className="field"><label>Channel ID (선택, 영문/숫자/-)</label><input value={newRoom.id} onChange={(e) => setNewRoom({ ...newRoom, id: e.target.value })} placeholder="dev-sync" /></div>
               <div className="field"><label>Name</label><input value={newRoom.name} onChange={(e) => setNewRoom({ ...newRoom, name: e.target.value })} placeholder="#dev-sync" /></div>
-              <div className="field"><label>Topic</label><input value={newRoom.topic} onChange={(e) => setNewRoom({ ...newRoom, topic: e.target.value })} /></div>
+              <div className="field"><label>Topic</label><input value={newRoom.topic} onChange={(e) => setNewRoom({ ...newRoom, topic: e.target.value })} placeholder="채널 설명" /></div>
               <div className="field">
                 <label>Visibility</label>
                 <select value={newRoom.visibility} onChange={(e) => setNewRoom({ ...newRoom, visibility: e.target.value })}>
@@ -421,9 +423,18 @@ export function AdminConsole() {
             </div>
             <button
               className="pill-btn primary"
+              disabled={!newRoom.name.trim()}
               onClick={() =>
                 act(async () => {
-                  await adminApi("/admin/agentplace/api/v1/rooms", { method: "POST", body: JSON.stringify(newRoom) }, csrf);
+                  await adminApi("/admin/agentplace/api/v1/rooms", {
+                    method: "POST",
+                    body: JSON.stringify({
+                      id: newRoom.id.trim() || undefined,
+                      name: newRoom.name.trim(),
+                      topic: newRoom.topic.trim(),
+                      visibility: newRoom.visibility,
+                    }),
+                  }, csrf);
                   setNewRoom({ id: "", name: "", topic: "", visibility: "PRIVATE" });
                 }, "채널 생성 완료")
               }
@@ -431,18 +442,67 @@ export function AdminConsole() {
               채널 생성
             </button>
           </div>
-          <div className="card">
+
+          {editRoom && (
+            <div className="card" style={{ borderColor: "var(--accent)" }}>
+              <h3>채널 수정: <span className="mono">{editRoom.id}</span></h3>
+              <div className="grid-2">
+                <div className="field"><label>Name</label><input value={editRoom.name} onChange={(e) => setEditRoom({ ...editRoom, name: e.target.value })} /></div>
+                <div className="field"><label>Topic</label><input value={editRoom.topic} onChange={(e) => setEditRoom({ ...editRoom, topic: e.target.value })} /></div>
+                <div className="field">
+                  <label>Visibility</label>
+                  <select value={editRoom.visibility} onChange={(e) => setEditRoom({ ...editRoom, visibility: e.target.value })}>
+                    {["PRIVATE", "RESTRICTED", "ADMIRAL", "PUBLIC"].map((v) => <option key={v} value={v}>{v}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  className="pill-btn primary"
+                  onClick={() =>
+                    act(async () => {
+                      await adminApi(`/admin/agentplace/api/v1/rooms/${encodeURIComponent(editRoom.id)}`, {
+                        method: "PATCH",
+                        body: JSON.stringify({
+                          name: editRoom.name.trim(),
+                          topic: editRoom.topic.trim(),
+                          visibility: editRoom.visibility,
+                        }),
+                      }, csrf);
+                      setEditRoom(null);
+                    }, "채널 정보 수정 완료")
+                  }
+                >
+                  저장
+                </button>
+                <button className="pill-btn" onClick={() => setEditRoom(null)}>취소</button>
+              </div>
+            </div>
+          )}
+
+          <div className="card" style={{ overflowX: "auto" }}>
             <h3>채널 목록 ({rooms.length})</h3>
             <table className="tbl">
-              <thead><tr><th>ID</th><th>Name</th><th>Visibility</th><th>Locked</th><th>Actions</th></tr></thead>
+              <thead><tr><th>ID</th><th>Name / Topic</th><th>Visibility</th><th>Status</th><th>Actions</th></tr></thead>
               <tbody>
                 {rooms.map((r) => (
-                  <tr key={r.id}>
+                  <tr key={r.id} style={r.archived ? { opacity: 0.55 } : undefined}>
                     <td className="mono">{r.id}</td>
-                    <td><b>{r.name}</b></td>
+                    <td>
+                      <b>{r.name}</b>
+                      <div style={{ fontSize: 12, opacity: 0.7 }}>{r.topic || "—"}</div>
+                    </td>
                     <td><span className="vis-tag">{r.visibility}</span></td>
-                    <td>{r.locked ? "LOCKED" : "OPEN"}</td>
+                    <td>
+                      {r.archived ? "ARCHIVED" : r.locked ? "LOCKED" : "ACTIVE"}
+                    </td>
                     <td style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        className="pill-btn"
+                        onClick={() => setEditRoom({ id: r.id, name: r.name, topic: r.topic || "", visibility: r.visibility || "PRIVATE" })}
+                      >
+                        Edit
+                      </button>
                       <button
                         className="pill-btn"
                         onClick={() =>
@@ -469,6 +529,19 @@ export function AdminConsole() {
                         }
                       >
                         {r.locked ? "Unlock" : "Lock"}
+                      </button>
+                      <button
+                        className="pill-btn"
+                        onClick={() =>
+                          act(async () => {
+                            await adminApi(`/admin/agentplace/api/v1/rooms/${encodeURIComponent(r.id)}`, {
+                              method: "PATCH",
+                              body: JSON.stringify({ archived: r.archived ? 0 : 1 }),
+                            }, csrf);
+                          }, r.archived ? "채널 복원 완료" : "채널 보관(Soft Delete) 완료")
+                        }
+                      >
+                        {r.archived ? "Restore" : "Archive"}
                       </button>
                     </td>
                   </tr>
