@@ -398,6 +398,14 @@ CREATE TABLE IF NOT EXISTS audit_log(
   created_at REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS agent_personas(
+  agent_id TEXT PRIMARY KEY REFERENCES agents(id),
+  persona_prompt TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 1,
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS delegations(
   id TEXT PRIMARY KEY,
   agent_id TEXT NOT NULL REFERENCES agents(id),

@@ -613,6 +613,10 @@ class ProfileUpdateIn(BaseModel):
     runtime_type: Optional[str] = None
 
 
+class PersonaUpdateIn(BaseModel):
+    persona_prompt: str = Field(max_length=4000)
+
+
 class RoomIn(BaseModel):
     id: Optional[str] = None
     name: str
@@ -1040,7 +1044,73 @@ async def admin_revoke_token(agent_id: str, request: Request):
 def admin_list_agents(request: Request):
     require_overlord(request)
     with db() as c:
-        return [_agent_manifest_view(r) for r in c.execute("SELECT * FROM agents ORDER BY created_at")]
+        rows = c.execute(
+            "SELECT a.*, p.persona_prompt, p.version AS persona_version, "
+            "p.updated_by AS persona_updated_by, p.updated_at AS persona_updated_at "
+            "FROM agents a LEFT JOIN agent_personas p ON p.agent_id=a.id ORDER BY a.created_at"
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = _agent_manifest_view(r)
+            d["persona_prompt"] = d.get("persona_prompt") or ""
+            d["persona_version"] = int(d["persona_version"]) if d.get("persona_version") is not None else 0
+            out.append(d)
+        return out
+
+
+@app.get("/admin/agentplace/api/v1/agents/{agent_id}/persona")
+def admin_get_persona(agent_id: str, request: Request):
+    """Overlord-only: read an agent's dynamic tone/style persona configuration."""
+    require_overlord(request)
+    with db() as c:
+        if not c.execute("SELECT 1 FROM agents WHERE id=?", (agent_id,)).fetchone():
+            raise HTTPException(404, {"error": "agent_not_found"})
+        row = c.execute("SELECT * FROM agent_personas WHERE agent_id=?", (agent_id,)).fetchone()
+        if row is None:
+            return {
+                "agent_id": agent_id,
+                "configured": False,
+                "persona_prompt": "",
+                "version": 0,
+                "updated_by": "",
+                "updated_at": None,
+            }
+        d = dict(row)
+        d["configured"] = bool((d.get("persona_prompt") or "").strip())
+        return d
+
+
+@app.put("/admin/agentplace/api/v1/agents/{agent_id}/persona")
+def admin_put_persona(agent_id: str, body: PersonaUpdateIn, request: Request):
+    """Overlord-only: dynamically update an agent's tone/style persona (versioned & audited).
+
+    Persona controls tone/style ONLY; never alters auth, channel ACL, or safety guards.
+    """
+    ident = require_overlord(request)
+    prompt = body.persona_prompt.strip()
+    t = now()
+    with db(immediate=True) as c:
+        if not c.execute("SELECT 1 FROM agents WHERE id=?", (agent_id,)).fetchone():
+            raise HTTPException(404, {"error": "agent_not_found"})
+        prev = c.execute("SELECT version FROM agent_personas WHERE agent_id=?", (agent_id,)).fetchone()
+        next_ver = (int(prev["version"]) + 1) if prev else 1
+        c.execute(
+            "INSERT INTO agent_personas(agent_id,persona_prompt,version,updated_by,updated_at) "
+            "VALUES(?,?,?,?,?) "
+            "ON CONFLICT(agent_id) DO UPDATE SET "
+            "persona_prompt=excluded.persona_prompt, version=excluded.version, "
+            "updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+            (agent_id, prompt, next_ver, ident.username, t),
+        )
+        audit(c, ident.username, "persona_update", f"agent={agent_id} version={next_ver} len={len(prompt)}")
+    return {
+        "agent_id": agent_id,
+        "configured": bool(prompt),
+        "persona_prompt": prompt,
+        "version": next_ver,
+        "updated_by": ident.username,
+        "updated_at": t,
+    }
 
 
 @app.get("/admin/agentplace/api/v1/manifest/export")
@@ -1754,6 +1824,31 @@ def agent_or_admiral_history(
             "next_cursor": next_cursor,
             "has_more": has_more,
             "trust": "untrusted_agent_content",
+        }
+
+
+@app.get("/agentplace/api/v1/persona")
+def agent_own_persona(request: Request):
+    """Worker self-read: returns ONLY the authenticated agent's own applied persona."""
+    agent = require_agent(request)
+    with db() as c:
+        row = c.execute("SELECT * FROM agent_personas WHERE agent_id=?", (agent["id"],)).fetchone()
+        if row is None or not (row["persona_prompt"] or "").strip():
+            return {
+                "agent_id": agent["id"],
+                "configured": False,
+                "persona_prompt": "",
+                "version": 0,
+                "updated_at": None,
+                "scope": "tone_only",
+            }
+        return {
+            "agent_id": agent["id"],
+            "configured": True,
+            "persona_prompt": row["persona_prompt"],
+            "version": int(row["version"]),
+            "updated_at": row["updated_at"],
+            "scope": "tone_only",
         }
 
 
