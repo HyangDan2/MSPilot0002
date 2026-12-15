@@ -135,7 +135,8 @@ def verify_ws_cookie_session(cookie_header: str, target_uri: str = "/agentplace/
         return ServerHQIdentity(False, "", "", "", False, "uds")
     origin = _configured_origin()
     host = origin.replace("https://", "").replace("http://", "").split("/")[0]
-    try:
+
+    def _call(uri: str) -> tuple[int, str, str, str]:
         conn = UnixHTTPConnection(sock_path, host=host, timeout=3.0)
         conn.request(
             "GET",
@@ -143,17 +144,27 @@ def verify_ws_cookie_session(cookie_header: str, target_uri: str = "/agentplace/
             headers={
                 "Host": host,
                 "X-Original-Method": "GET",
-                "X-Original-URI": target_uri,
+                "X-Original-URI": uri,
                 "Cookie": cookie_header,
             },
         )
         resp = conn.getresponse()
         resp.read()
-        status = resp.status
-        user = resp.getheader("X-HD2Lab-User") or ""
-        s_role = resp.getheader("X-HD2Lab-Role") or ""
-        a_role = resp.getheader("X-HD2Lab-Account-Role") or ""
+        out = (
+            resp.status,
+            resp.getheader("X-HD2Lab-User") or "",
+            resp.getheader("X-HD2Lab-Role") or "",
+            resp.getheader("X-HD2Lab-Account-Role") or "",
+        )
         conn.close()
+        return out
+
+    try:
+        status, user, s_role, a_role = _call(target_uri)
+        if status == 204 and user and s_role not in ("admiral", "chairman"):
+            s2, u2, r2, ar2 = _call("/admin/agentplace/")
+            if s2 == 204 and u2 and r2 in ("admiral", "chairman"):
+                status, user, s_role, a_role = s2, u2, r2, ar2
     except OSError:
         return ServerHQIdentity(False, "", "", "", False, "uds")
     if status != 204 or not user:
@@ -420,8 +431,8 @@ def require_agent(request: Request, required_capability: Optional[str] = None) -
     if used_browser_session and _admin_auth_sock():
         if not _has_admin_cookie(request):
             raise HTTPException(401, {"error": "server_hq_session_required"})
-        ident = _verify_via_uds(request, target_uri="/agentplace/", method_override="GET")
-        if ident.service_role not in ("admiral", "chairman"):
+        ident = resolve_server_hq_identity(request, target_uri="/agentplace/", method_override="GET")
+        if not ident.authenticated or ident.service_role not in ("admiral", "chairman"):
             raise HTTPException(403, {"error": "admiral_grant_required"})
         binding = (agent.get("account_binding") or "").strip()
         if binding and ident.username and ident.username != binding:
