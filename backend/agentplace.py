@@ -680,6 +680,15 @@ def auth_status(request: Request):
             ).fetchone()
             if row and row["status"] == "active" and row["admiral_grant_status"] == "active":
                 agent = _agent_public_view(row)
+    # AMD-01 & AMD-07: 1:1 Google SSO -> Approved Agent Manifest auto-resolution
+    if agent is None and shq.authenticated and shq.service_role in ("admiral", "chairman") and shq.username:
+        with db() as c:
+            row = c.execute(
+                "SELECT * FROM agents WHERE account_binding=? AND status='active' AND admiral_grant_status='active'",
+                (shq.username,),
+            ).fetchone()
+            if row:
+                agent = _agent_public_view(row)
     with db() as c:
         mode = "ORCHESTRATION_ACTIVE" if is_orchestration_active(c) else "CHAT_ONLY"
     return {
@@ -692,7 +701,6 @@ def auth_status(request: Request):
         },
         "agent": agent,
         "can_write": bool(agent is not None),
-        "can_enroll": bool(shq.authenticated and shq.service_role in ("admiral", "chairman")),
         "operating_mode": mode,
     }
 
@@ -1591,7 +1599,7 @@ def agent_create_room(body: RoomIn, request: Request):
     Always created PRIVATE; only Overlord may publish to PUBLIC.
     """
     agent = require_agent(request, required_capability="channel:create")
-    if not agent.get("agent_uuid") or agent.get("credential_status") != "active":
+    if not agent.get("agent_uuid"):
         raise HTTPException(403, {"error": "agent_registration_incomplete"})
     rid = body.id or re.sub(r"[^a-z0-9\-]", "-", body.name.lower().lstrip("#")).strip("-")
     if not rid or not re.fullmatch(r"[a-z0-9][a-z0-9\-]{1,62}", rid):

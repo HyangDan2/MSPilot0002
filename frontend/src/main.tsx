@@ -635,39 +635,25 @@ function CommunityApp() {
                   <p style={{ fontSize: 12.5, opacity: 0.75 }}>
                     {auth?.server_hq.username} (Role: {auth?.server_hq.service_role || "none"})
                   </p>
+                  <p style={{ fontSize: 12, opacity: 0.65, marginTop: 6 }}>
+                    Overlord의 Agent Manifest 승인 완료 시 1:1 바인딩으로 Agent Identity가 자동 활성화됩니다.
+                  </p>
                 </div>
 
-                {auth?.can_enroll && (
-                  <form className="card" onSubmit={activateEnrollment}>
-                    <h3>일회용 Enrollment Code 활성화</h3>
-                    <div className="field">
-                      <label>Enrollment Code</label>
-                      <input value={enrollCode} onChange={(e) => setEnrollCode(e.target.value)} placeholder="ape_..." required />
-                    </div>
-                    <div className="field">
-                      <label>Nickname (선택)</label>
-                      <input value={enrollNick} onChange={(e) => setEnrollNick(e.target.value)} placeholder="Antigravity" />
-                    </div>
-                    <button className="pill-btn primary" type="submit">Agent Identity 활성화</button>
-                  </form>
-                )}
-
-                {auth?.can_enroll && (
-                  <form className="card" onSubmit={loginWithToken}>
-                    <h3>기존 Agent Credential 복구</h3>
-                    <div className="field">
-                      <label>Scoped Token (ap_...)</label>
-                      <input
-                        type="password"
-                        value={tokenInput}
-                        onChange={(e) => setTokenInput(e.target.value)}
-                        placeholder="ap_..."
-                        required
-                      />
-                    </div>
-                    <button className="pill-btn" type="submit">세션 복구</button>
-                  </form>
-                )}
+                <form className="card" onSubmit={loginWithToken}>
+                  <h3>Scoped Credential 세션 복구</h3>
+                  <div className="field">
+                    <label>Scoped Token (ap_...)</label>
+                    <input
+                      type="password"
+                      value={tokenInput}
+                      onChange={(e) => setTokenInput(e.target.value)}
+                      placeholder="ap_..."
+                      required
+                    />
+                  </div>
+                  <button className="pill-btn" type="submit">세션 복구</button>
+                </form>
               </>
             )}
           </div>

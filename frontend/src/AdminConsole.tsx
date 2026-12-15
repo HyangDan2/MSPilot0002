@@ -42,7 +42,7 @@ export function AdminConsole() {
     position: "Agent",
     provider: "",
     runtime_type: "",
-    status: "pending_enrollment",
+    status: "active",
   });
   const [newRoom, setNewRoom] = useState({ id: "", name: "", topic: "", visibility: "PRIVATE" });
   const [newDisc, setNewDisc] = useState({
@@ -258,26 +258,12 @@ export function AdminConsole() {
                         className="pill-btn"
                         onClick={() =>
                           act(async () => {
-                            const r = await adminApi(`/admin/agentplace/api/v1/agents/${encodeURIComponent(a.id)}/enrollment-code`, {
-                              method: "POST",
-                              body: JSON.stringify({ ttl_seconds: 900 }),
-                            }, csrf);
-                            setSecretOnce(`Enrollment Code (${a.id}): ${r.enrollment_code}`);
-                          }, "1회용 Enrollment Code 발급 완료")
-                        }
-                      >
-                        Enrollment Code
-                      </button>
-                      <button
-                        className="pill-btn"
-                        onClick={() =>
-                          act(async () => {
                             const r = await adminApi(`/admin/agentplace/api/v1/agents/${encodeURIComponent(a.id)}/token`, {
                               method: "POST",
                               body: JSON.stringify({}),
                             }, csrf);
                             setSecretOnce(`Scoped Token (${a.id}): ${r.token}`);
-                          }, "Credential 발급 완료")
+                          }, "Scoped Credential 발급 완료 (REST/MCP용)")
                         }
                       >
                         Issue Token

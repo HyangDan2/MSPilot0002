@@ -389,6 +389,19 @@ def require_agent(request: Request, required_capability: Optional[str] = None) -
                     agent = dict(row)
                     used_browser_session = True
 
+    # AMD-01 & AMD-07: 1:1 Google SSO -> Approved Agent Manifest auto-resolution
+    if agent is None:
+        shq = resolve_server_hq_identity(request, target_uri="/agentplace/", method_override="GET")
+        if shq.authenticated and shq.service_role in ("admiral", "chairman") and shq.username:
+            with db() as c:
+                row = c.execute(
+                    "SELECT * FROM agents WHERE account_binding=? AND status!='disabled'",
+                    (shq.username,),
+                ).fetchone()
+                if row:
+                    agent = dict(row)
+                    used_browser_session = False  # already live-verified via shq above
+
     if agent is None:
         raise HTTPException(401, {"error": "agent_auth_required"})
 
