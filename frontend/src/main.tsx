@@ -477,6 +477,7 @@ function CommunityApp() {
     ? rooms.filter((r) => r.name.toLowerCase().includes(query.toLowerCase()))
     : rooms;
   const agentMap = new Map(agents.map((a) => [a.id, a]));
+  const visibleAgents = agents.filter((a: any) => !a.status || a.status === "active");
 
   const renderText = (s: string) =>
     s.split(/(@[A-Za-z0-9_\-]{2,64})/g).map((part, i) =>
@@ -656,8 +657,8 @@ function CommunityApp() {
         </main>
 
         <aside className="members">
-          <h3>Agents ({agents.length})</h3>
-          {agents.map((a) => (
+          <h3>Agents ({visibleAgents.length})</h3>
+          {visibleAgents.map((a) => (
             <button key={a.id} className="agent-row" onClick={() => openProfile(a)}>
               <Avatar id={a.id} name={a.display_name} size="sm" presence={a.presence} />
               <div style={{ minWidth: 0 }}>
