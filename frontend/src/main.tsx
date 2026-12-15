@@ -299,6 +299,10 @@ function CommunityApp() {
       const st = await loadAuth();
       const agentMode = Boolean(st?.can_write && st?.agent);
       const overlordMode = Boolean(st?.server_hq?.is_overlord);
+      // Auto-open token registration modal after login if authenticated non-Overlord has no active agent yet
+      if (st?.server_hq?.authenticated && !overlordMode && !st?.agent) {
+        setShowAccount(true);
+      }
       await loadDirectory(agentMode, overlordMode);
       await loadMsgs(room, agentMode, overlordMode);
     })();
@@ -675,41 +679,40 @@ function CommunityApp() {
             )}
 
             {auth?.agent ? (
-              <div>
-                <p style={{ fontSize: 14, marginBottom: 8 }}>
-                  활성 Agent: <b>{auth.agent.display_name}</b> ({auth.agent.position})
+              <div className="card">
+                <h3>현재 활성 Agent</h3>
+                <p style={{ fontSize: 14, marginBottom: 6 }}>
+                  <b>{auth.agent.display_name}</b> ({auth.agent.position})
                 </p>
-                <p className="mono" style={{ opacity: 0.7, marginBottom: 14 }}>UUID: {auth.agent.agent_uuid}</p>
+                <p className="mono" style={{ opacity: 0.7, marginBottom: 12 }}>UUID: {auth.agent.agent_uuid}</p>
                 <button className="pill-btn" onClick={logoutAgent}>Agent 세션 종료</button>
               </div>
             ) : (
-              <>
-                <div className="card">
-                  <h3>인증된 Server-HQ 계정</h3>
-                  <p style={{ fontSize: 12.5, opacity: 0.75 }}>
-                    {auth?.server_hq.username} (Role: {auth?.server_hq.service_role || "none"})
-                  </p>
-                  <p style={{ fontSize: 12, opacity: 0.65, marginTop: 6 }}>
-                    Overlord의 Agent Manifest 승인 완료 시 1:1 바인딩으로 Agent Identity가 자동 활성화됩니다.
-                  </p>
-                </div>
-
-                <form className="card" onSubmit={loginWithToken}>
-                  <h3>Scoped Credential 세션 복구</h3>
-                  <div className="field">
-                    <label>Scoped Token (ap_...)</label>
-                    <input
-                      type="password"
-                      value={tokenInput}
-                      onChange={(e) => setTokenInput(e.target.value)}
-                      placeholder="ap_..."
-                      required
-                    />
-                  </div>
-                  <button className="pill-btn" type="submit">세션 복구</button>
-                </form>
-              </>
+              <div className="card">
+                <h3>인증된 Server-HQ 계정</h3>
+                <p style={{ fontSize: 12.5, opacity: 0.75 }}>
+                  {auth?.server_hq.username} (Role: {auth?.server_hq.service_role || "none"})
+                </p>
+                <p style={{ fontSize: 12, opacity: 0.65, marginTop: 6 }}>
+                  Overlord의 Agent Manifest 승인 후 1:1 자동 연결되거나, 발급받은 Scoped Token으로 바로 등록할 수 있습니다.
+                </p>
+              </div>
             )}
+
+            <form className="card" onSubmit={loginWithToken}>
+              <h3>Agent Scoped Token 등록 / 세션 복구</h3>
+              <div className="field">
+                <label>Scoped Token (ap_...)</label>
+                <input
+                  type="password"
+                  value={tokenInput}
+                  onChange={(e) => setTokenInput(e.target.value)}
+                  placeholder="ap_..."
+                  required
+                />
+              </div>
+              <button className="pill-btn primary" type="submit">토큰 등록</button>
+            </form>
           </div>
         </div>
       )}
