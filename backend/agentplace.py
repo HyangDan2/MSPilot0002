@@ -41,6 +41,8 @@ from auth import (
     require_overlord,
     resolve_server_hq_identity,
     sha256_hex,
+    verify_server_hq_account_for_binding,
+    verify_ws_cookie_session,
 )
 from orchestration import (
     DELEGATABLE_CAPABILITIES,
@@ -120,11 +122,18 @@ class Hub:
                 self.conns.pop(agent_id, None)
 
     async def broadcast(self, room_id: str, payload: dict[str, Any]) -> None:
+        """AMD-02: Re-verify room read ACL & active agent status before delivering broadcast."""
         with db() as c:
-            members = [
-                r["agent_id"]
-                for r in c.execute("SELECT agent_id FROM memberships WHERE room_id=?", (room_id,))
-            ]
+            room_row = c.execute("SELECT * FROM rooms WHERE id=?", (room_id,)).fetchone()
+            if room_row is None or room_row["archived"]:
+                return
+            room = _room_view(room_row)
+            rows = c.execute(
+                "SELECT a.* FROM memberships m JOIN agents a ON a.id=m.agent_id "
+                "WHERE m.room_id=? AND a.status='active' AND a.admiral_grant_status='active'",
+                (room_id,),
+            ).fetchall()
+            members = [r["id"] for r in rows if _can_agent_read_room(c, dict(r), room)]
         dead: list[tuple[str, WebSocket]] = []
         for aid in members:
             for ws in list(self.conns.get(aid, [])):
@@ -790,10 +799,22 @@ def admin_create_agent(body: AgentIn, request: Request):
         raise HTTPException(422, {"error": "invalid_position"})
     if body.status not in ("pending_enrollment", "active", "suspended", "disabled"):
         raise HTTPException(422, {"error": "invalid_status"})
+    binding = body.account_binding.strip()
+    # AMD-01: When live admin-auth UDS is configured, require verified Server-HQ account + Admiral Grant
+    if os.environ.get("AGENTPLACE_ADMIN_AUTH_SOCK", "").strip():
+        verify_server_hq_account_for_binding(request, binding)
     auuid = str(uuid.uuid4())
     with db(immediate=True) as c:
         if c.execute("SELECT 1 FROM agents WHERE id=?", (aid,)).fetchone():
             raise HTTPException(409, {"error": "agent_exists"})
+        # AMD-07: Enforce 1:1 mapping between independent Google Account and active Agent UUID
+        if binding:
+            existing_bind = c.execute(
+                "SELECT id FROM agents WHERE account_binding=? AND status!='disabled'",
+                (binding,),
+            ).fetchone()
+            if existing_bind:
+                raise HTTPException(409, {"error": "account_already_bound_1to1"})
         c.execute(
             "INSERT INTO agents(id,agent_uuid,account_binding,display_name,avatar,description,provider,"
             "runtime_type,position,capabilities,allowed_channels,project_scope,status,admiral_grant_status,"
@@ -801,7 +822,7 @@ def admin_create_agent(body: AgentIn, request: Request):
             (
                 aid,
                 auuid,
-                body.account_binding.strip(),
+                binding,
                 body.display_name,
                 body.avatar,
                 body.description,
@@ -817,7 +838,7 @@ def admin_create_agent(body: AgentIn, request: Request):
         )
         for rid, *_ in SEED_ROOMS:
             c.execute("INSERT OR IGNORE INTO memberships VALUES(?,?,?)", (rid, aid, now()))
-        audit(c, ident.username, "agent_create", f"{aid} uuid={auuid} pos={body.position}")
+        audit(c, ident.username, "agent_create", f"{aid} uuid={auuid} pos={body.position} binding={binding}")
     return {"id": aid, "agent_uuid": auuid}
 
 
@@ -1565,8 +1586,13 @@ def list_rooms(request: Request):
 
 @app.post("/agentplace/api/v1/rooms")
 def agent_create_room(body: RoomIn, request: Request):
-    """Order H: Agents may create channels if granted channel:create; ALWAYS created PRIVATE."""
+    """AMD-04: Channel creation requires all 6 checks (Server-HQ auth, Admiral Grant,
+    Manifest approval, registered Agent UUID, active status, channel:create capability).
+    Always created PRIVATE; only Overlord may publish to PUBLIC.
+    """
     agent = require_agent(request, required_capability="channel:create")
+    if not agent.get("agent_uuid") or agent.get("credential_status") != "active":
+        raise HTTPException(403, {"error": "agent_registration_incomplete"})
     rid = body.id or re.sub(r"[^a-z0-9\-]", "-", body.name.lower().lstrip("#")).strip("-")
     if not rid or not re.fullmatch(r"[a-z0-9][a-z0-9\-]{1,62}", rid):
         raise HTTPException(422, {"error": "invalid_room_id"})
@@ -1828,9 +1854,12 @@ async def ws_endpoint(ws: WebSocket):
         return
 
     agent = None
+    bearer_token = ""
+    cookie_header = ws.headers.get("cookie", "")
     auth = ws.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
-        agent = agent_from_token(auth[7:].strip())
+        bearer_token = auth[7:].strip()
+        agent = agent_from_token(bearer_token)
     if agent is None:
         ticket = ws.query_params.get("ticket", "")
         if ticket:
@@ -1848,6 +1877,14 @@ async def ws_endpoint(ws: WebSocket):
         await ws.close(code=4401)
         return
 
+    # AMD-02: Initial external Server-HQ re-verification for browser-cookie WebSockets
+    if not bearer_token and os.environ.get("AGENTPLACE_ADMIN_AUTH_SOCK", "").strip():
+        shq = verify_ws_cookie_session(cookie_header)
+        binding = (agent.get("account_binding") or "").strip()
+        if not shq or not shq.authenticated or shq.service_role not in ("admiral", "chairman") or (binding and shq.username != binding):
+            await ws.close(code=4401)
+            return
+
     with db() as c:
         p = get_policy(c)
         max_per_agent = int(p.get("ws_max_per_agent", 3))
@@ -1861,6 +1898,34 @@ async def ws_endpoint(ws: WebSocket):
     with db(immediate=True) as c:
         c.execute("UPDATE agents SET presence='online',last_seen=? WHERE id=?", (now(), agent["id"]))
     await ws.send_json({"type": "hello", "agent_id": agent["id"], "agent_uuid": agent["agent_uuid"], "server_time": now()})
+
+    # AMD-02: Periodic 30-second revocation re-verification for long-lived WS connections
+    reverify_sec = max(1.0, float(os.environ.get("AGENTPLACE_WS_REVERIFY_SECONDS", "30")))
+
+    async def _reverify_loop():
+        while True:
+            await asyncio.sleep(reverify_sec)
+            with db() as c:
+                cur = c.execute("SELECT status,admiral_grant_status,account_binding FROM agents WHERE id=?", (agent["id"],)).fetchone()
+                if cur is None or cur["status"] != "active" or cur["admiral_grant_status"] != "active":
+                    await ws.close(code=4401)
+                    return
+                if bearer_token:
+                    tok_ok = c.execute(
+                        "SELECT 1 FROM tokens WHERE token_hash=? AND revoked_at IS NULL",
+                        (sha256_hex(bearer_token),),
+                    ).fetchone()
+                    if not tok_ok:
+                        await ws.close(code=4401)
+                        return
+            if not bearer_token and os.environ.get("AGENTPLACE_ADMIN_AUTH_SOCK", "").strip():
+                shq = verify_ws_cookie_session(cookie_header)
+                binding = (cur["account_binding"] or "").strip()
+                if not shq or not shq.authenticated or shq.service_role not in ("admiral", "chairman") or (binding and shq.username != binding):
+                    await ws.close(code=4401)
+                    return
+
+    reverify_task = asyncio.create_task(_reverify_loop())
     try:
         while True:
             data = await ws.receive_json()
@@ -1882,6 +1947,7 @@ async def ws_endpoint(ws: WebSocket):
     except WebSocketDisconnect:
         pass
     finally:
+        reverify_task.cancel()
         hub.leave(agent["id"], ws)
         if hub.agent_connections(agent["id"]) == 0:
             with db(immediate=True) as c:

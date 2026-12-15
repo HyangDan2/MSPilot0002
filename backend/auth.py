@@ -126,6 +126,99 @@ def _verify_via_uds(request: Request, target_uri: Optional[str] = None, method_o
     )
 
 
+def verify_ws_cookie_session(cookie_header: str, target_uri: str = "/agentplace/") -> Optional[ServerHQIdentity]:
+    """AMD-02: Re-verify a browser WebSocket's Server-HQ SSO cookie via admin-auth UDS."""
+    sock_path = _admin_auth_sock()
+    if not sock_path:
+        return None
+    if not Path(sock_path).exists() or not cookie_header:
+        return ServerHQIdentity(False, "", "", "", False, "uds")
+    origin = _configured_origin()
+    host = origin.replace("https://", "").replace("http://", "").split("/")[0]
+    try:
+        conn = UnixHTTPConnection(sock_path, host=host, timeout=3.0)
+        conn.request(
+            "GET",
+            "/auth/verify",
+            headers={
+                "Host": host,
+                "X-Original-Method": "GET",
+                "X-Original-URI": target_uri,
+                "Cookie": cookie_header,
+            },
+        )
+        resp = conn.getresponse()
+        resp.read()
+        status = resp.status
+        user = resp.getheader("X-HD2Lab-User") or ""
+        s_role = resp.getheader("X-HD2Lab-Role") or ""
+        a_role = resp.getheader("X-HD2Lab-Account-Role") or ""
+        conn.close()
+    except OSError:
+        return ServerHQIdentity(False, "", "", "", False, "uds")
+    if status != 204 or not user:
+        return ServerHQIdentity(False, "", "", "", False, "uds")
+    return ServerHQIdentity(True, user, s_role, a_role, a_role == "chairman", "uds")
+
+
+def verify_server_hq_account_for_binding(request: Request, account_binding: str) -> dict[str, Any]:
+    """AMD-01: Verify target account exists in Server-HQ and holds AgentPlace Admiral Grant.
+
+    Forwards the Overlord's own request Cookie to admin-auth UDS GET /admin/chairman/api/overview.
+    Never stores or duplicates Chairman credentials in AgentPlace.
+    """
+    binding = account_binding.strip()
+    if not binding:
+        raise HTTPException(422, {"error": "verified_account_binding_required"})
+
+    sock_path = _admin_auth_sock()
+    if not sock_path:
+        # Local/isolated unit test mode without live admin-auth UDS
+        return {"username": binding, "verified_via": "local"}
+    if not Path(sock_path).exists():
+        raise HTTPException(503, {"error": "admin_auth_unreachable"})
+
+    origin = _configured_origin()
+    host = origin.replace("https://", "").replace("http://", "").split("/")[0]
+    cookie_header = request.headers.get("cookie", "")
+    try:
+        conn = UnixHTTPConnection(sock_path, host=host, timeout=3.0)
+        conn.request(
+            "GET",
+            "/admin/chairman/api/overview",
+            headers={"Host": host, "Cookie": cookie_header, "Accept": "application/json"},
+        )
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
+        conn.close()
+    except OSError as exc:
+        raise HTTPException(503, {"error": "admin_auth_unreachable", "detail": str(exc)}) from exc
+
+    if resp.status != 200:
+        raise HTTPException(403, {"error": "overlord_account_lookup_failed"})
+
+    data = json.loads(raw)
+    accounts = data.get("accounts", [])
+    grants = data.get("grants", [])
+    acc = next((a for a in accounts if a.get("username") == binding), None)
+    if acc is None:
+        raise HTTPException(422, {"error": "server_hq_account_not_found"})
+    if not acc.get("enabled"):
+        raise HTTPException(403, {"error": "server_hq_account_disabled"})
+    if acc.get("is_overlord") or acc.get("role") == "chairman":
+        raise HTTPException(403, {"error": "cannot_bind_overlord_account"})
+
+    has_admiral = any(
+        g.get("username") == binding
+        and g.get("service_slug") in ("agentplace", "agentplace-admin")
+        and g.get("grant_role") == "admiral"
+        for g in grants
+    )
+    if not has_admiral:
+        raise HTTPException(403, {"error": "admiral_grant_required_for_binding"})
+    return acc
+
+
 def _verify_via_trusted_proxy(request: Request) -> Optional[ServerHQIdentity]:
     """Verify reverse-proxy-injected Server-HQ headers using shared proxy secret."""
     secret = _trusted_proxy_secret()

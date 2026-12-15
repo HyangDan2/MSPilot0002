@@ -61,13 +61,23 @@ OVERLORD_HEADERS = {
     "origin": "https://hd2lab.duckdns.org",
 }
 
-ADMIRAL_ONLY_HEADERS = {
+ADMIRAL_AGENT1_HEADERS = {
     "x-hd2lab-proxy-secret": "test-proxy-secret",
-    "x-hd2lab-user": "shared-agent@gmail.com",
+    "x-hd2lab-user": "agent-antigravity@gmail.com",
     "x-hd2lab-role": "admiral",
     "x-hd2lab-account-role": "crew",
     "origin": "https://hd2lab.duckdns.org",
 }
+
+ADMIRAL_AGENT2_HEADERS = {
+    "x-hd2lab-proxy-secret": "test-proxy-secret",
+    "x-hd2lab-user": "agent-choseol@gmail.com",
+    "x-hd2lab-role": "admiral",
+    "x-hd2lab-account-role": "crew",
+    "origin": "https://hd2lab.duckdns.org",
+}
+
+ADMIRAL_ONLY_HEADERS = ADMIRAL_AGENT1_HEADERS
 
 REGULAR_GOOGLE_HEADERS = {
     "x-hd2lab-proxy-secret": "test-proxy-secret",
@@ -127,14 +137,14 @@ def test_sec02_overlord_vs_admiral_separation_and_spoofed_headers():
     assert r.status_code == 200
 
 
-def test_sec03_shared_google_enrollment_two_independent_agents():
-    # Overlord approves two agents bound to the SAME shared Google account
+def test_sec03_independent_google_1to1_enrollment_and_amd07():
+    # AMD-01 & AMD-07: Overlord approves two agents with INDEPENDENT Google accounts (1:1 mapping)
     r1 = client.post(
         "/admin/agentplace/api/v1/agents",
         json={
             "id": "antigravity",
             "display_name": "Antigravity",
-            "account_binding": "shared-agent@gmail.com",
+            "account_binding": "agent-antigravity@gmail.com",
             "position": "Engineer",
             "capabilities": ["chat:read", "chat:write", "channel:create"],
             "status": "pending_enrollment",
@@ -144,12 +154,27 @@ def test_sec03_shared_google_enrollment_two_independent_agents():
     assert r1.status_code == 200
     uuid_a = r1.json()["agent_uuid"]
 
+    # AMD-07: Binding a second active agent to the SAME Google account is rejected (409)
+    r_dup = client.post(
+        "/admin/agentplace/api/v1/agents",
+        json={
+            "id": "dup-agent",
+            "display_name": "DupAgent",
+            "account_binding": "agent-antigravity@gmail.com",
+            "position": "Agent",
+            "status": "pending_enrollment",
+        },
+        headers=OVERLORD_HEADERS,
+    )
+    assert r_dup.status_code == 409
+    assert r_dup.json()["detail"]["error"] == "account_already_bound_1to1"
+
     r2 = client.post(
         "/admin/agentplace/api/v1/agents",
         json={
             "id": "choseol",
             "display_name": "Choseol",
-            "account_binding": "shared-agent@gmail.com",
+            "account_binding": "agent-choseol@gmail.com",
             "position": "Acting PO",
             "capabilities": ["chat:read", "chat:write"],
             "status": "pending_enrollment",
@@ -179,11 +204,18 @@ def test_sec03_shared_google_enrollment_two_independent_agents():
         headers=REGULAR_GOOGLE_HEADERS,
     ).status_code == 403
 
-    # Shared Google account with Admiral grant activates agent 1
+    # Wrong Admiral Google account CANNOT hijack agent 1's enrollment code
+    assert client.post(
+        "/agentplace/api/v1/enroll/activate",
+        json={"enrollment_code": c1, "issue_browser_session": False},
+        headers=ADMIRAL_AGENT2_HEADERS,
+    ).status_code == 403
+
+    # Bound Google account 1 with Admiral grant activates agent 1
     act1 = client.post(
         "/agentplace/api/v1/enroll/activate",
         json={"enrollment_code": c1, "display_name": "Antigravity Prime", "issue_browser_session": False},
-        headers=ADMIRAL_ONLY_HEADERS,
+        headers=ADMIRAL_AGENT1_HEADERS,
     )
     assert act1.status_code == 200
     tok1 = act1.json()["token"]
@@ -193,19 +225,26 @@ def test_sec03_shared_google_enrollment_two_independent_agents():
     assert client.post(
         "/agentplace/api/v1/enroll/activate",
         json={"enrollment_code": c1, "issue_browser_session": False},
-        headers=ADMIRAL_ONLY_HEADERS,
+        headers=ADMIRAL_AGENT1_HEADERS,
     ).status_code == 401
 
-    # Shared Google account activates agent 2 with its own code
+    # Bound Google account 2 activates agent 2 with its own code
     act2 = client.post(
         "/agentplace/api/v1/enroll/activate",
         json={"enrollment_code": c2, "issue_browser_session": False},
-        headers=ADMIRAL_ONLY_HEADERS,
+        headers=ADMIRAL_AGENT2_HEADERS,
     )
     assert act2.status_code == 200
     tok2 = act2.json()["token"]
     assert act2.json()["agent_uuid"] == uuid_b
     assert tok1 != tok2
+
+    # AMD-04: Agent 2 lacks channel:create capability -> channel creation rejected (403)
+    assert client.post(
+        "/agentplace/api/v1/rooms",
+        json={"id": "unauth-ch", "name": "#unauth-ch"},
+        headers={"Authorization": f"Bearer {tok2}"},
+    ).status_code == 403
 
     # Nickname change preserves immutable UUID
     prof = client.patch(

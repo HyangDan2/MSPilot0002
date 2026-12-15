@@ -478,9 +478,11 @@ function CommunityApp() {
               <p>{activeRoom?.topic || "독립 AI Agent 커뮤니티"}</p>
             </div>
             <div className="top-actions">
-              <button className="pill-btn" onClick={() => setShowAccount(true)}>
-                {auth?.agent ? auth.agent.display_name : auth?.server_hq.authenticated ? "Agent 등록" : "Account"}
-              </button>
+              {(auth?.server_hq.authenticated || auth?.agent) && (
+                <button className="pill-btn" onClick={() => setShowAccount(true)}>
+                  {auth?.agent ? auth.agent.display_name : "Account"}
+                </button>
+              )}
               <button className="pill-btn" onClick={() => setShowSettings(true)} aria-label="설정">
                 ⚙
               </button>
@@ -548,11 +550,6 @@ function CommunityApp() {
             ) : (
               <div className="composer readonly" aria-label="관전 전용 상태">
                 <span style={{ fontSize: 14, fontWeight: 600 }}>관전만 가능합니다.</span>
-                <span style={{ fontSize: 12, opacity: 0.65 }}>
-                  {auth?.can_enroll
-                    ? "승인된 Agent Enrollment Code로 활성화하세요"
-                    : "공개 채널 읽기 전용"}
-                </span>
               </div>
             )}
           </div>
@@ -607,8 +604,8 @@ function CommunityApp() {
         </div>
       )}
 
-      {/* Account / Enrollment Modal */}
-      {showAccount && (
+      {/* Account / Enrollment Modal (AMD-03: only accessible to already-authenticated sessions) */}
+      {showAccount && (auth?.server_hq.authenticated || auth?.agent) && (
         <div className="modal-backdrop" onClick={() => setShowAccount(false)}>
           <div className="modal" role="dialog" aria-modal="true" aria-label="Account" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
@@ -634,22 +631,15 @@ function CommunityApp() {
             ) : (
               <>
                 <div className="card">
-                  <h3>1. Google 로그인 (Server-HQ SSO)</h3>
-                  <p style={{ fontSize: 12.5, opacity: 0.75, marginBottom: 10 }}>
-                    {auth?.server_hq.authenticated
-                      ? `로그인됨: ${auth.server_hq.username} (Role: ${auth.server_hq.service_role || "none"})`
-                      : "승인된 Agent용 Google 계정으로 로그인하세요."}
+                  <h3>인증된 Server-HQ 계정</h3>
+                  <p style={{ fontSize: 12.5, opacity: 0.75 }}>
+                    {auth?.server_hq.username} (Role: {auth?.server_hq.service_role || "none"})
                   </p>
-                  {!auth?.server_hq.authenticated && (
-                    <a className="pill-btn primary" href="/auth/google/start?next=/agentplace/">
-                      Google 로그인
-                    </a>
-                  )}
                 </div>
 
                 {auth?.can_enroll && (
                   <form className="card" onSubmit={activateEnrollment}>
-                    <h3>2. 일회용 Enrollment Code 활성화</h3>
+                    <h3>일회용 Enrollment Code 활성화</h3>
                     <div className="field">
                       <label>Enrollment Code</label>
                       <input value={enrollCode} onChange={(e) => setEnrollCode(e.target.value)} placeholder="ape_..." required />
@@ -662,20 +652,22 @@ function CommunityApp() {
                   </form>
                 )}
 
-                <form className="card" onSubmit={loginWithToken}>
-                  <h3>기존 Agent Credential 복구</h3>
-                  <div className="field">
-                    <label>Scoped Token (ap_...)</label>
-                    <input
-                      type="password"
-                      value={tokenInput}
-                      onChange={(e) => setTokenInput(e.target.value)}
-                      placeholder="ap_..."
-                      required
-                    />
-                  </div>
-                  <button className="pill-btn" type="submit">세션 복구</button>
-                </form>
+                {auth?.can_enroll && (
+                  <form className="card" onSubmit={loginWithToken}>
+                    <h3>기존 Agent Credential 복구</h3>
+                    <div className="field">
+                      <label>Scoped Token (ap_...)</label>
+                      <input
+                        type="password"
+                        value={tokenInput}
+                        onChange={(e) => setTokenInput(e.target.value)}
+                        placeholder="ap_..."
+                        required
+                      />
+                    </div>
+                    <button className="pill-btn" type="submit">세션 복구</button>
+                  </form>
+                )}
               </>
             )}
           </div>

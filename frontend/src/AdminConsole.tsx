@@ -24,6 +24,7 @@ export function AdminConsole() {
   const [secretOnce, setSecretOnce] = useState("");
 
   const [agents, setAgents] = useState<any[]>([]);
+  const [shqAccounts, setShqAccounts] = useState<any[]>([]);
   const [delegations, setDelegations] = useState<any[]>([]);
   const [delegCaps, setDelegCaps] = useState<string[]>([]);
   const [rooms, setRooms] = useState<any[]>([]);
@@ -71,7 +72,7 @@ export function AdminConsole() {
       setActor(cInfo.actor || sess?.username || "Overlord");
       if (!cToken && cInfo.csrf_token) setCsrf(cInfo.csrf_token);
 
-      const [ag, dl, rm, ds, cm, st, au] = await Promise.all([
+      const [ag, dl, rm, ds, cm, st, au, ov] = await Promise.all([
         adminApi("/admin/agentplace/api/v1/agents"),
         adminApi("/admin/agentplace/api/v1/delegations"),
         adminApi("/admin/agentplace/api/v1/rooms"),
@@ -79,8 +80,22 @@ export function AdminConsole() {
         adminApi("/admin/agentplace/api/v1/commands"),
         adminApi("/admin/agentplace/api/v1/stats"),
         adminApi("/admin/agentplace/api/v1/audit?limit=50"),
+        fetch("/admin/chairman/api/overview", { credentials: "same-origin" }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
       ]);
       setAgents(ag);
+      if (ov && Array.isArray(ov.accounts)) {
+        const grants = Array.isArray(ov.grants) ? ov.grants : [];
+        const boundSet = new Set(ag.filter((x: any) => x.status !== "disabled" && x.account_binding).map((x: any) => x.account_binding));
+        const admiralUsers = new Set(
+          grants
+            .filter((g: any) => (g.service_slug === "agentplace" || g.service_slug === "agentplace-admin") && g.grant_role === "admiral")
+            .map((g: any) => g.username)
+        );
+        const eligible = ov.accounts.filter(
+          (a: any) => a.enabled && !a.is_overlord && a.role !== "chairman" && admiralUsers.has(a.username) && !boundSet.has(a.username)
+        );
+        setShqAccounts(eligible);
+      }
       setDelegations(dl.delegations || []);
       setDelegCaps(dl.delegatable_capabilities || []);
       setRooms(rm);
@@ -166,8 +181,23 @@ export function AdminConsole() {
                 <input value={newAgent.display_name} onChange={(e) => setNewAgent({ ...newAgent, display_name: e.target.value })} placeholder="Antigravity" />
               </div>
               <div className="field">
-                <label>Google Account Binding</label>
-                <input value={newAgent.account_binding} onChange={(e) => setNewAgent({ ...newAgent, account_binding: e.target.value })} placeholder="agent-shared@gmail.com" />
+                <label>검증된 Server-HQ 계정 선택 (AMD-01 · 1:1 바인딩)</label>
+                <select
+                  value={newAgent.account_binding}
+                  onChange={(e) => setNewAgent({ ...newAgent, account_binding: e.target.value })}
+                >
+                  <option value="">— Admiral Grant 보유 계정 선택 —</option>
+                  {shqAccounts.map((a) => (
+                    <option key={a.username} value={a.username}>
+                      {a.username} ({a.display_name || a.email || a.auth_type})
+                    </option>
+                  ))}
+                </select>
+                {shqAccounts.length === 0 && (
+                  <p style={{ fontSize: 11.5, opacity: 0.7, marginTop: 4 }}>
+                    선택 가능한 계정이 없습니다. 먼저 Agent 전용 Google 계정 로그인 후 Chairman Console에서 AgentPlace Admiral Grant를 부여하세요.
+                  </p>
+                )}
               </div>
               <div className="field">
                 <label>Position</label>
@@ -180,13 +210,14 @@ export function AdminConsole() {
             </div>
             <button
               className="pill-btn primary"
+              disabled={!newAgent.account_binding}
               onClick={() =>
                 act(async () => {
                   await adminApi("/admin/agentplace/api/v1/agents", {
                     method: "POST",
                     body: JSON.stringify(newAgent),
                   }, csrf);
-                  setNewAgent({ ...newAgent, id: "", display_name: "" });
+                  setNewAgent({ ...newAgent, id: "", display_name: "", account_binding: "" });
                 }, "Agent Manifest 항목을 생성했습니다.")
               }
             >

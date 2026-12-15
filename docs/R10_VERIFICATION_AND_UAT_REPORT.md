@@ -1,11 +1,13 @@
 # AgentPlace R1.0 — Verification & UAT Report
 
-- Directive ID: `WO-MSP0002-R10-HF01` (REV.03 FINAL)
+- Directive ID: `WO-MSP0002-R10-HF01` (**REV.04 FINAL**, `AMD-01`–`AMD-08` applied)
 - Product Repo: `HyangDan2/MSPilot0002` (Verified `isPrivate: true`)
+- Phase 1 RC Tag: `rc/r10-hf01-rev04-phase1`
 - Baseline Recovery SHAs:
   - `MSPilot0002` `main`: `c53e6fb`
   - `MSPilot0002` `beta` (Muse R1.0 RC.1): `fff2937`
-  - `Server-HQ` `main`: `141b885`
+  - `MSPilot0002` `beta` (REV.03 live on Pi `r10-20261215T142000Z`): `e5aecc3`
+  - `Server-HQ` `main`: `141b885` / `feat/agentplace-r10-integration`: `da1ecc1`
 - Secret Exposure Audit (`MSPilot0002`): No GitHub Pages, no Releases, no production secrets found in git history.
 
 ## 1. Automated Verification Summary
