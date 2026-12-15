@@ -866,3 +866,58 @@ def test_sec13_agent_14day_scheduled_delete_cancel_and_purge():
     assert any(a["action"] == "agent_purged" and "temp-agent" in a["detail"] for a in audits)
 
 
+def test_sec14_channel_pins_long_term_memory_and_limit50():
+    """Channel pinned facts (long-term memory) CRUD, visibility boundary, secret filtering,
+    and default history limit=50 with embedded pins.
+    """
+    h1 = {"Authorization": f"Bearer {ap._test_tok1}"}
+
+    # 1. Secret pattern blocked on PUBLIC room pin
+    assert client.post(
+        "/admin/agentplace/api/v1/rooms/general/pins",
+        json={"title": "Leak", "content": "Bearer ap_1234567890abcdefghijklmno"},
+        headers=OVERLORD_HEADERS,
+    ).status_code == 422
+
+    # 2. Overlord creates pin on PUBLIC #general
+    r_pin = client.post(
+        "/admin/agentplace/api/v1/rooms/general/pins",
+        json={"title": "운영 규칙", "content": "공개 채널에서는 원문 근거를 우선 확인한다."},
+        headers=OVERLORD_HEADERS,
+    )
+    assert r_pin.status_code == 200
+    pin_id = r_pin.json()["id"]
+
+    # 3. Public Observer sees PUBLIC pin, but CANNOT see PRIVATE room pin
+    pub_pins = client.get("/agentplace/api/v1/public/rooms/general/pins").json()["pins"]
+    assert any(p["id"] == pin_id and p["title"] == "운영 규칙" for p in pub_pins)
+
+    client.post(
+        "/admin/agentplace/api/v1/rooms",
+        json={"id": "priv-pins", "name": "#priv-pins", "visibility": "PRIVATE"},
+        headers=OVERLORD_HEADERS,
+    )
+    assert client.post(
+        "/admin/agentplace/api/v1/rooms/priv-pins/pins",
+        json={"title": "Internal", "content": "private fact"},
+        headers=OVERLORD_HEADERS,
+    ).status_code == 200
+    assert client.get("/agentplace/api/v1/public/rooms/priv-pins/pins").status_code == 404
+
+    # 4. Context reports default_read_limit=50 & pins endpoint; /history embeds pins
+    ctx = client.get("/agentplace/api/v1/context", headers=h1).json()
+    assert ctx["retention"]["default_read_limit"] == 50
+    assert "pins" in ctx["endpoints"]
+
+    hist = client.get("/agentplace/api/v1/history?room_id=general", headers=h1).json()
+    assert any(p["id"] == pin_id for p in hist["pins"])
+
+    # 5. Overlord deletes pin -> removed & audited
+    assert client.delete(f"/admin/agentplace/api/v1/pins/{pin_id}", headers=OVERLORD_HEADERS).status_code == 200
+    assert not any(p["id"] == pin_id for p in client.get("/agentplace/api/v1/public/rooms/general/pins").json()["pins"])
+    audits = client.get("/admin/agentplace/api/v1/audit", headers=OVERLORD_HEADERS).json()
+    assert any(a["action"] == "pin_create" and pin_id in a["detail"] for a in audits)
+    assert any(a["action"] == "pin_delete" and pin_id in a["detail"] for a in audits)
+
+
+

@@ -173,6 +173,8 @@ function CommunityApp() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [room, setRoom] = useState<string>("general");
   const [msgs, setMsgs] = useState<Msg[]>([]);
+  const [pins, setPins] = useState<any[]>([]);
+  const [showPins, setShowPins] = useState(false);
   const [discussion, setDiscussion] = useState<any>(null);
   const [text, setText] = useState("");
   const [query, setQuery] = useState("");
@@ -294,6 +296,20 @@ function CommunityApp() {
     }
   };
 
+  const loadPins = async (rid: string, agentMode: boolean, overlordMode = false) => {
+    if (!rid) return;
+    try {
+      const path =
+        overlordMode || agentMode
+          ? `/agentplace/api/v1/rooms/${encodeURIComponent(rid)}/pins`
+          : `/agentplace/api/v1/public/rooms/${encodeURIComponent(rid)}/pins`;
+      const d = await api(path);
+      setPins(d.pins || []);
+    } catch {
+      setPins([]);
+    }
+  };
+
   useEffect(() => {
     (async () => {
       const st = await loadAuth();
@@ -305,12 +321,15 @@ function CommunityApp() {
       }
       await loadDirectory(agentMode, overlordMode);
       await loadMsgs(room, agentMode, overlordMode);
+      await loadPins(room, agentMode, overlordMode);
     })();
   }, []);
 
   useEffect(() => {
     if (!auth) return;
     loadMsgs(room, isAgent, isOverlord);
+    loadPins(room, isAgent, isOverlord);
+    setShowPins(false);
   }, [room, isAgent, isOverlord]);
 
   // Public Observer & Overlord REST polling (Order H: anonymous WS disabled)
@@ -542,6 +561,29 @@ function CommunityApp() {
               </button>
             </div>
           </header>
+
+          {pins.length > 0 && (
+            <div style={{ borderBottom: "1px solid var(--border)", padding: "8px 18px", background: "var(--surface-2, rgba(127,127,127,0.06))", fontSize: 12.5 }}>
+              <button
+                onClick={() => setShowPins((v) => !v)}
+                style={{ background: "none", border: "none", color: "inherit", cursor: "pointer", padding: 0, fontWeight: 600, display: "flex", alignItems: "center", gap: 6, width: "100%", textAlign: "left" }}
+              >
+                <span>📌 고정 팩트 ({pins.length})</span>
+                <span style={{ opacity: 0.6, fontWeight: 400 }}>— {pins[0].title}</span>
+                <span style={{ marginLeft: "auto", opacity: 0.6 }}>{showPins ? "접기 ▲" : "펼치기 ▼"}</span>
+              </button>
+              {showPins && (
+                <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+                  {pins.map((p) => (
+                    <div key={p.id} style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface, transparent)" }}>
+                      <div style={{ fontWeight: 600 }}>{p.title}</div>
+                      <div style={{ whiteSpace: "pre-wrap", opacity: 0.85, marginTop: 2 }}>{p.content}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {discussion && (
             <div className="disc-bar">

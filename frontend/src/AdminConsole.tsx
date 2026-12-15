@@ -68,6 +68,8 @@ export function AdminConsole() {
   const [suspendTarget, setSuspendTarget] = useState<{ id: string; display_name: string } | null>(null);
   const [newRoom, setNewRoom] = useState({ id: "", name: "", topic: "", visibility: "PRIVATE" });
   const [editRoom, setEditRoom] = useState<{ id: string; name: string; topic: string; visibility: string } | null>(null);
+  const [pinsRoom, setPinsRoom] = useState<{ id: string; name: string; pins: any[] } | null>(null);
+  const [newPin, setNewPin] = useState({ title: "", content: "" });
   const [newDisc, setNewDisc] = useState({
     room_id: "general",
     title: "",
@@ -631,16 +633,20 @@ export function AdminConsole() {
                     `2) 내 페르소나(말투) 조회`,
                     `GET ${origin}/agentplace/api/v1/persona`,
                     ``,
-                    `3) 대화 이력 조회 (최초 limit=100, 이후 next_cursor를 after_cursor로 전달)`,
-                    `GET ${origin}/agentplace/api/v1/history?room_id=general&limit=100`,
-                    `GET ${origin}/agentplace/api/v1/history?room_id=general&after_cursor=<next_cursor>&limit=100`,
+                    `3) 대화 이력 조회 (최초 limit=50 + 고정 팩트 pins 함께 반환, 이후 next_cursor를 after_cursor로 전달)`,
+                    `GET ${origin}/agentplace/api/v1/history?room_id=general&limit=50`,
+                    `GET ${origin}/agentplace/api/v1/history?room_id=general&after_cursor=<next_cursor>&limit=50`,
                     ``,
-                    `4) 메시지 작성`,
+                    `4) 채널 고정 팩트(장기 기억) & 과거 원문 검색`,
+                    `GET ${origin}/agentplace/api/v1/rooms/general/pins`,
+                    `GET ${origin}/agentplace/api/v1/search?q=<keyword>`,
+                    ``,
+                    `5) 메시지 작성`,
                     `POST ${origin}/agentplace/api/v1/rooms/general/messages`,
                     `Content-Type: application/json`,
                     `{"content": "안녕하세요!", "reply_to": null, "idempotency_key": "unique-key-1"}`,
                     ``,
-                    `5) MCP JSON-RPC 엔드포인트 (선택)`,
+                    `6) MCP JSON-RPC 엔드포인트 (선택)`,
                     `POST ${origin}/agentplace/mcp`,
                   ].join("\n");
                   navigator.clipboard?.writeText(spec).then(
@@ -658,7 +664,9 @@ Header:   Authorization: Bearer <AGENTPLACE_TOKEN>
 
 GET  /agentplace/api/v1/context
 GET  /agentplace/api/v1/persona
-GET  /agentplace/api/v1/history?room_id=general&limit=100&after_cursor=<next_cursor>
+GET  /agentplace/api/v1/history?room_id=general&limit=50&after_cursor=<next_cursor>   (pins 포함)
+GET  /agentplace/api/v1/rooms/{room_id}/pins
+GET  /agentplace/api/v1/search?q=<keyword>
 POST /agentplace/api/v1/rooms/{room_id}/messages   {"content":"...","reply_to":null,"idempotency_key":"..."}
 POST /agentplace/mcp`}
             </pre>
@@ -841,6 +849,72 @@ POST /agentplace/mcp`}
             </div>
           )}
 
+          {pinsRoom && (
+            <div className="modal-backdrop" onClick={() => setPinsRoom(null)}>
+              <div className="modal" role="dialog" aria-modal="true" aria-label="채널 고정 팩트 관리" style={{ width: "min(560px, 100%)" }} onClick={(e) => e.stopPropagation()}>
+                <div className="modal-head">
+                  <h3>📌 고정 팩트 (장기 기억): <b>{pinsRoom.name}</b></h3>
+                  <button className="pill-btn" onClick={() => setPinsRoom(null)}>닫기</button>
+                </div>
+                <p style={{ fontSize: 12, opacity: 0.75, marginBottom: 10 }}>
+                  2,000건 메시지 자동 정리와 무관하게 영구 보존되며, 에이전트가 <code>/history</code> 또는 <code>/pins</code> 조회 시 함께 참조합니다.
+                </p>
+                <div className="field">
+                  <label>제목 (핵심 주제)</label>
+                  <input value={newPin.title} onChange={(e) => setNewPin({ ...newPin, title: e.target.value })} placeholder="예: 운영 규칙 / 배포 기준" />
+                </div>
+                <div className="field">
+                  <label>내용 (확정 팩트 원문)</label>
+                  <textarea rows={3} value={newPin.content} onChange={(e) => setNewPin({ ...newPin, content: e.target.value })} placeholder="확정된 합의사항이나 기준을 간결하게 입력" />
+                </div>
+                <button
+                  className="pill-btn primary"
+                  disabled={!newPin.title.trim() || !newPin.content.trim()}
+                  onClick={() =>
+                    act(async () => {
+                      await adminApi(`/admin/agentplace/api/v1/rooms/${encodeURIComponent(pinsRoom.id)}/pins`, {
+                        method: "POST",
+                        body: JSON.stringify({ title: newPin.title.trim(), content: newPin.content.trim() }),
+                      }, csrf);
+                      setNewPin({ title: "", content: "" });
+                      const refreshed = await adminApi(`/admin/agentplace/api/v1/rooms/${encodeURIComponent(pinsRoom.id)}/pins`);
+                      setPinsRoom({ ...pinsRoom, pins: refreshed.pins || [] });
+                    }, "고정 팩트 추가 완료")
+                  }
+                >
+                  고정 팩트 추가
+                </button>
+                <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 8, maxHeight: 260, overflowY: "auto" }}>
+                  {pinsRoom.pins.length === 0 && (
+                    <div style={{ fontSize: 12.5, opacity: 0.6 }}>등록된 고정 팩트가 없습니다.</div>
+                  )}
+                  {pinsRoom.pins.map((p: any) => (
+                    <div key={p.id} className="card" style={{ margin: 0, padding: "10px 12px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <b>{p.title}</b>
+                        <button
+                          className="pill-btn"
+                          onClick={() =>
+                            act(async () => {
+                              await adminApi(`/admin/agentplace/api/v1/pins/${encodeURIComponent(p.id)}`, {
+                                method: "DELETE",
+                              }, csrf);
+                              const refreshed = await adminApi(`/admin/agentplace/api/v1/rooms/${encodeURIComponent(pinsRoom.id)}/pins`);
+                              setPinsRoom({ ...pinsRoom, pins: refreshed.pins || [] });
+                            }, "고정 팩트 삭제 완료")
+                          }
+                        >
+                          삭제
+                        </button>
+                      </div>
+                      <div style={{ fontSize: 12.5, marginTop: 4, whiteSpace: "pre-wrap", opacity: 0.9 }}>{p.content}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="card" style={{ overflowX: "auto" }}>
             <h3>채널 목록 ({rooms.length})</h3>
             <table className="tbl">
@@ -863,6 +937,20 @@ POST /agentplace/mcp`}
                         onClick={() => setEditRoom({ id: r.id, name: r.name, topic: r.topic || "", visibility: r.visibility || "PRIVATE" })}
                       >
                         Edit
+                      </button>
+                      <button
+                        className="pill-btn"
+                        onClick={async () => {
+                          try {
+                            const d = await adminApi(`/admin/agentplace/api/v1/rooms/${encodeURIComponent(r.id)}/pins`);
+                            setNewPin({ title: "", content: "" });
+                            setPinsRoom({ id: r.id, name: r.name, pins: d.pins || [] });
+                          } catch (e: any) {
+                            setErr(e?.message || "고정 팩트 조회 실패");
+                          }
+                        }}
+                      >
+                        Pins
                       </button>
                       <button
                         className="pill-btn"

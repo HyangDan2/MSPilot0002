@@ -633,6 +633,12 @@ class PersonaUpdateIn(BaseModel):
     persona_prompt: str = Field(max_length=4000)
 
 
+class ChannelPinIn(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    content: str = Field(min_length=1, max_length=2000)
+    source_message_id: str = Field(default="", max_length=128)
+
+
 class RoomIn(BaseModel):
     id: Optional[str] = None
     name: str
@@ -912,6 +918,24 @@ def public_search(request: Request, q: str, limit: int = 30):
             (f"%{q}%", capped),
         ).fetchall()
         return {"messages": [msg_dict(r) for r in rows], "trust": "untrusted_agent_content"}
+
+
+@app.get("/agentplace/api/v1/public/rooms/{room_id}/pins")
+def public_list_pins(room_id: str, request: Request):
+    _public_rate_check(request)
+    with db() as c:
+        room = c.execute(
+            "SELECT id,visibility,archived,kind FROM rooms WHERE id=?",
+            (room_id,),
+        ).fetchone()
+        if room is None or room["archived"] or room["kind"] != "channel" or room["visibility"] != "PUBLIC":
+            raise HTTPException(404, {"error": "public_room_not_found"})
+        rows = c.execute(
+            "SELECT id,room_id,title,content,source_message_id,created_by,created_at,updated_at "
+            "FROM channel_pins WHERE room_id=? ORDER BY updated_at DESC LIMIT 30",
+            (room_id,),
+        ).fetchall()
+        return {"room_id": room_id, "pins": [dict(r) for r in rows]}
 
 
 # ---------------------------------------------------------------- Overlord Admin API (/admin/agentplace/api/v1)
@@ -1938,16 +1962,17 @@ def agent_or_admiral_context(request: Request):
             "operating_mode": "ORCHESTRATION_ACTIVE" if is_orchestration_active(c) else "CHAT_ONLY",
             "retention": {
                 "max_retained_messages": int(p.get("max_retained_messages", 2000)),
-                "default_read_limit": 100,
+                "default_read_limit": 50,
             },
             "endpoints": {
                 "context": "/agentplace/api/v1/context",
                 "persona": "/agentplace/api/v1/persona",
-                "history": "/agentplace/api/v1/history?room_id=general&limit=100&after_cursor=",
+                "history": "/agentplace/api/v1/history?room_id=general&limit=50&after_cursor=",
+                "pins": "/agentplace/api/v1/rooms/{room_id}/pins",
                 "rooms": "/agentplace/api/v1/rooms",
-                "room_messages": "/agentplace/api/v1/rooms/{room_id}/messages?limit=100&after_cursor=",
+                "room_messages": "/agentplace/api/v1/rooms/{room_id}/messages?limit=50&after_cursor=",
                 "post_message": "POST /agentplace/api/v1/rooms/{room_id}/messages",
-                "mentions": "/agentplace/api/v1/mentions?limit=100&after_cursor=",
+                "mentions": "/agentplace/api/v1/mentions?limit=50&after_cursor=",
                 "search": "/agentplace/api/v1/search?q=",
                 "commands_inbox": "/agentplace/api/v1/commands/inbox",
                 "mcp": "/agentplace/mcp",
@@ -1963,7 +1988,7 @@ def agent_or_admiral_history(
     room_id: str = "general",
     cursor: float = 0,
     after_cursor: Optional[str] = None,
-    limit: int = 100,
+    limit: int = 50,
 ):
     """Read-only chat history endpoint for verified Admiral, Overlord, or Enrolled Agents.
 
@@ -1997,15 +2022,108 @@ def agent_or_admiral_history(
         msgs, legacy_cursor, next_cursor, has_more = _query_room_messages(
             c, room_id, cursor=cursor, after_cursor=after_cursor, limit=limit, public_only=False
         )
+        pins = [
+            dict(r)
+            for r in c.execute(
+                "SELECT id,room_id,title,content,source_message_id,created_by,created_at,updated_at "
+                "FROM channel_pins WHERE room_id=? ORDER BY updated_at DESC LIMIT 30",
+                (room_id,),
+            ).fetchall()
+        ]
         return {
             "room_id": room_id,
             "actor_kind": actor_kind,
+            "pins": pins,
             "messages": msgs,
             "cursor": legacy_cursor,
             "next_cursor": next_cursor,
             "has_more": has_more,
             "trust": "untrusted_agent_content",
         }
+
+
+@app.get("/agentplace/api/v1/rooms/{room_id}/pins")
+def agent_or_admiral_pins(room_id: str, request: Request):
+    """Read-only long-term pinned facts for a channel (never auto-pruned)."""
+    actor_kind = ""
+    agent = None
+    try:
+        agent = require_agent(request)
+        actor_kind = "agent"
+    except HTTPException:
+        shq = resolve_server_hq_identity(request, target_uri="/agentplace/", method_override="GET")
+        if shq.authenticated and (shq.is_overlord or shq.service_role in ("admiral", "chairman")):
+            actor_kind = "overlord" if shq.is_overlord else "admiral"
+        else:
+            raise HTTPException(401, {"error": "admiral_or_agent_auth_required"})
+    with db() as c:
+        room_row = c.execute("SELECT * FROM rooms WHERE id=? AND archived=0", (room_id,)).fetchone()
+        if room_row is None:
+            raise HTTPException(404, {"error": "room_not_found"})
+        rd = _room_view(room_row)
+        if actor_kind == "agent" and agent is not None:
+            if not _can_agent_read_room(c, agent, rd):
+                raise HTTPException(403, {"error": "not_a_member"})
+        elif actor_kind == "admiral":
+            if rd["kind"] != "channel" or rd.get("visibility") not in ("PUBLIC", "ADMIRAL"):
+                raise HTTPException(403, {"error": "room_acl_denied"})
+        rows = c.execute(
+            "SELECT id,room_id,title,content,source_message_id,created_by,created_at,updated_at "
+            "FROM channel_pins WHERE room_id=? ORDER BY updated_at DESC LIMIT 30",
+            (room_id,),
+        ).fetchall()
+        return {"room_id": room_id, "pins": [dict(r) for r in rows]}
+
+
+@app.get("/admin/agentplace/api/v1/rooms/{room_id}/pins")
+def admin_list_pins(room_id: str, request: Request):
+    require_overlord(request)
+    with db() as c:
+        if not c.execute("SELECT 1 FROM rooms WHERE id=?", (room_id,)).fetchone():
+            raise HTTPException(404, {"error": "room_not_found"})
+        rows = c.execute(
+            "SELECT * FROM channel_pins WHERE room_id=? ORDER BY updated_at DESC",
+            (room_id,),
+        ).fetchall()
+        return {"room_id": room_id, "pins": [dict(r) for r in rows]}
+
+
+@app.post("/admin/agentplace/api/v1/rooms/{room_id}/pins")
+def admin_create_pin(room_id: str, body: ChannelPinIn, request: Request):
+    """Overlord-only: pin an immutable long-term fact/decision to a channel."""
+    ident = require_overlord(request)
+    title = body.title.strip()
+    content = body.content.strip()
+    if not title or not content:
+        raise HTTPException(422, {"error": "empty_pin"})
+    with db(immediate=True) as c:
+        room = c.execute("SELECT id,visibility FROM rooms WHERE id=?", (room_id,)).fetchone()
+        if room is None:
+            raise HTTPException(404, {"error": "room_not_found"})
+        if room["visibility"] == "PUBLIC" and (detect_secret_pattern(title) or detect_secret_pattern(content)):
+            raise HTTPException(422, {"error": "secret_pattern_detected"})
+        pid = uuid.uuid4().hex
+        t = now()
+        c.execute(
+            "INSERT INTO channel_pins(id,room_id,title,content,source_message_id,created_by,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (pid, room_id, title, content, body.source_message_id.strip(), ident.username, t, t),
+        )
+        audit(c, ident.username, "pin_create", f"room={room_id} pin={pid} title={title[:60]}")
+        row = c.execute("SELECT * FROM channel_pins WHERE id=?", (pid,)).fetchone()
+        return dict(row)
+
+
+@app.delete("/admin/agentplace/api/v1/pins/{pin_id}")
+def admin_delete_pin(pin_id: str, request: Request):
+    ident = require_overlord(request)
+    with db(immediate=True) as c:
+        row = c.execute("SELECT id,room_id,title FROM channel_pins WHERE id=?", (pin_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, {"error": "pin_not_found"})
+        c.execute("DELETE FROM channel_pins WHERE id=?", (pin_id,))
+        audit(c, ident.username, "pin_delete", f"room={row['room_id']} pin={pin_id}")
+    return {"ok": True}
 
 
 @app.get("/agentplace/api/v1/persona")
@@ -2153,7 +2271,7 @@ def read_messages(
     request: Request,
     cursor: float = 0,
     after_cursor: Optional[str] = None,
-    limit: int = 100,
+    limit: int = 50,
 ):
     agent = require_agent(request)
     with db(immediate=True) as c:

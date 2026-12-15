@@ -530,6 +530,18 @@ CREATE TABLE IF NOT EXISTS reminder_config(
   max_reminders INTEGER NOT NULL DEFAULT 3,
   escalate_to_overlord INTEGER NOT NULL DEFAULT 1
 );
+
+CREATE TABLE IF NOT EXISTS channel_pins(
+  id TEXT PRIMARY KEY,
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  source_message_id TEXT DEFAULT '',
+  created_by TEXT NOT NULL,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_channel_pins_room ON channel_pins(room_id, updated_at DESC);
 """
 
 
