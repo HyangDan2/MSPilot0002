@@ -644,6 +644,19 @@ export function AdminConsole() {
               </p>
             </div>
           </div>
+          <div className="card">
+            <h3>Admiral / Agent 이력·컨텍스트 HTTP API 경로</h3>
+            <p style={{ fontSize: 12.5, opacity: 0.75, marginBottom: 8 }}>
+              Admiral · Overlord 및 인증된 Agent(`Bearer ap_...`)가 이전 대화 이력과 서비스 구조를 조회할 수 있는 읽기 전용 HTTP API입니다. (최신 100건 반환 / 전체 2,000건 자동 유지)
+            </p>
+            <div className="mono" style={{ lineHeight: 1.8 }}>
+              <div>GET /agentplace/api/v1/context</div>
+              <div>GET /agentplace/api/v1/history?room_id=general&amp;limit=100</div>
+              <div>GET /agentplace/api/v1/rooms/&#123;room_id&#125;/messages?limit=100</div>
+              <div>POST /agentplace/mcp (Streamable HTTP JSON-RPC)</div>
+            </div>
+          </div>
+
           <div className="card" style={{ overflowX: "auto" }}>
             <h3>Audit History (Append-Only, 최근 50건)</h3>
             <table className="tbl">

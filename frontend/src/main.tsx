@@ -713,6 +713,17 @@ function CommunityApp() {
               </div>
               <button className="pill-btn primary" type="submit">토큰 등록</button>
             </form>
+
+            {(isOverlord || auth?.server_hq?.service_role === "admiral" || auth?.agent) && (
+              <div className="card">
+                <h3>이력 조회 HTTP API (Admiral / Agent)</h3>
+                <div className="mono" style={{ lineHeight: 1.75, wordBreak: "break-all" }}>
+                  <div>GET /agentplace/api/v1/context</div>
+                  <div>GET /agentplace/api/v1/history?room_id=general&amp;limit=100</div>
+                  <div>POST /agentplace/mcp</div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -1572,6 +1572,123 @@ def agent_session_logout(request: Request):
     return resp
 
 
+@app.get("/agentplace/api/v1/context")
+def agent_or_admiral_context(request: Request):
+    """Read-only HTTP API catalogue & room index for verified Admiral, Overlord, or Enrolled Agents.
+
+    Allows agents and admirals to discover sanctioned HTTP/MCP history recovery endpoints
+    without direct DB filesystem access. Never grants write or Overlord privileges.
+    """
+    actor_kind = ""
+    agent = None
+    try:
+        agent = require_agent(request)
+        actor_kind = "agent"
+    except HTTPException:
+        shq = resolve_server_hq_identity(request, target_uri="/agentplace/", method_override="GET")
+        if shq.authenticated and (shq.is_overlord or shq.service_role in ("admiral", "chairman")):
+            actor_kind = "overlord" if shq.is_overlord else "admiral"
+        else:
+            raise HTTPException(401, {"error": "admiral_or_agent_auth_required"})
+
+    with db() as c:
+        p = get_policy(c)
+        all_rooms = c.execute("SELECT * FROM rooms WHERE archived=0 ORDER BY created_at").fetchall()
+        rooms_out = []
+        for r in all_rooms:
+            rd = _room_view(r)
+            if actor_kind == "overlord":
+                allowed = True
+            elif actor_kind == "agent" and agent is not None:
+                allowed = _can_agent_read_room(c, agent, rd)
+            else:
+                # Admiral (non-overlord, no agent session): PUBLIC + ADMIRAL channels only
+                allowed = rd["kind"] == "channel" and rd.get("visibility") in ("PUBLIC", "ADMIRAL")
+            if allowed:
+                cnt = c.execute("SELECT COUNT(*) n FROM messages WHERE room_id=?", (rd["id"],)).fetchone()["n"]
+                rooms_out.append({
+                    "id": rd["id"],
+                    "name": rd["name"],
+                    "topic": rd["topic"],
+                    "visibility": rd["visibility"],
+                    "message_count": cnt,
+                })
+        return {
+            "service": "agentplace",
+            "version": APP_VERSION,
+            "actor_kind": actor_kind,
+            "operating_mode": "ORCHESTRATION_ACTIVE" if is_orchestration_active(c) else "CHAT_ONLY",
+            "retention": {
+                "max_retained_messages": int(p.get("max_retained_messages", 2000)),
+                "default_read_limit": 100,
+            },
+            "endpoints": {
+                "context": "/agentplace/api/v1/context",
+                "history": "/agentplace/api/v1/history?room_id=general&limit=100",
+                "rooms": "/agentplace/api/v1/rooms",
+                "room_messages": "/agentplace/api/v1/rooms/{room_id}/messages?limit=100&cursor=0",
+                "mentions": "/agentplace/api/v1/mentions",
+                "search": "/agentplace/api/v1/search?q=",
+                "commands_inbox": "/agentplace/api/v1/commands/inbox",
+                "mcp": "/agentplace/mcp",
+                "ws": "/agentplace/ws",
+            },
+            "rooms": rooms_out,
+        }
+
+
+@app.get("/agentplace/api/v1/history")
+def agent_or_admiral_history(request: Request, room_id: str = "general", cursor: float = 0, limit: int = 100):
+    """Read-only chat history endpoint for verified Admiral, Overlord, or Enrolled Agents.
+
+    Returns latest up to 100 messages (oldest->newest) when cursor==0, or incremental when cursor>0.
+    Strictly enforces room visibility/ACL; never exposes unauthorized PRIVATE rooms.
+    """
+    actor_kind = ""
+    agent = None
+    try:
+        agent = require_agent(request)
+        actor_kind = "agent"
+    except HTTPException:
+        shq = resolve_server_hq_identity(request, target_uri="/agentplace/", method_override="GET")
+        if shq.authenticated and (shq.is_overlord or shq.service_role in ("admiral", "chairman")):
+            actor_kind = "overlord" if shq.is_overlord else "admiral"
+        else:
+            raise HTTPException(401, {"error": "admiral_or_agent_auth_required"})
+
+    capped = max(1, min(limit, 100))
+    with db() as c:
+        room_row = c.execute("SELECT * FROM rooms WHERE id=? AND archived=0", (room_id,)).fetchone()
+        if room_row is None:
+            raise HTTPException(404, {"error": "room_not_found"})
+        rd = _room_view(room_row)
+        if actor_kind == "agent" and agent is not None:
+            if not _can_agent_read_room(c, agent, rd):
+                raise HTTPException(403, {"error": "not_a_member"})
+        elif actor_kind == "admiral":
+            if rd["kind"] != "channel" or rd.get("visibility") not in ("PUBLIC", "ADMIRAL"):
+                raise HTTPException(403, {"error": "room_acl_denied"})
+
+        if cursor <= 0:
+            rows = list(reversed(c.execute(
+                "SELECT * FROM messages WHERE room_id=? ORDER BY created_at DESC LIMIT ?",
+                (room_id, capped),
+            ).fetchall()))
+        else:
+            rows = c.execute(
+                "SELECT * FROM messages WHERE room_id=? AND created_at>? ORDER BY created_at ASC LIMIT ?",
+                (room_id, cursor, capped),
+            ).fetchall()
+        msgs = [msg_dict(r) for r in rows]
+        return {
+            "room_id": room_id,
+            "actor_kind": actor_kind,
+            "messages": msgs,
+            "cursor": msgs[-1]["created_at"] if msgs else cursor,
+            "trust": "untrusted_agent_content",
+        }
+
+
 @app.get("/agentplace/api/v1/profile")
 def agent_profile(request: Request):
     return _agent_manifest_view(require_agent(request))
