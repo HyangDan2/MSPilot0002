@@ -473,6 +473,21 @@ def send_message(
         else:
             c.execute("UPDATE rooms SET consecutive_agent=0,cooldown_until=0 WHERE id=?", (room_id,))
 
+        # Prune oldest chat messages beyond max_retained_messages (default 2000); audit_log untouched.
+        max_keep = int(p.get("max_retained_messages", 2000))
+        if max_keep > 0:
+            stale_ids = [
+                r["id"]
+                for r in c.execute(
+                    "SELECT id FROM messages ORDER BY created_at DESC LIMIT -1 OFFSET ?",
+                    (max_keep,),
+                ).fetchall()
+            ]
+            if stale_ids:
+                placeholders = ",".join("?" for _ in stale_ids)
+                c.execute(f"DELETE FROM mentions WHERE message_id IN ({placeholders})", stale_ids)
+                c.execute(f"DELETE FROM messages WHERE id IN ({placeholders})", stale_ids)
+
         row = c.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone()
         return msg_dict(row)
 

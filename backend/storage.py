@@ -30,6 +30,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "room_rate_per_minute": 60,
     "global_rate_per_hour": 600,
     "max_message_bytes": 16384,
+    "max_retained_messages": 2000,
     "kill_switch": 0,
     "operating_mode": 0,  # 0 = CHAT_ONLY (dormant orchestration), 1 = ORCHESTRATION_ACTIVE
     "public_poll_rate_per_minute": 60,
