@@ -289,7 +289,21 @@ def resolve_server_hq_identity(request: Request, target_uri: Optional[str] = Non
     """
     if _admin_auth_sock():
         if _has_admin_cookie(request):
-            return _verify_via_uds(request, target_uri=target_uri, method_override=method_override)
+            ident = _verify_via_uds(request, target_uri=target_uri, method_override=method_override)
+            # Chairman Console typically grants admiral on 'agentplace-admin' (/admin/agentplace/).
+            # If /agentplace/ returned authenticated user without admiral role, check /admin/agentplace/ grant too.
+            if (
+                (target_uri or request.url.path).startswith("/agentplace")
+                and ident.authenticated
+                and ident.service_role not in ("admiral", "chairman")
+            ):
+                try:
+                    adm_ident = _verify_via_uds(request, target_uri="/admin/agentplace/", method_override="GET")
+                    if adm_ident.authenticated and adm_ident.service_role in ("admiral", "chairman"):
+                        return adm_ident
+                except HTTPException:
+                    pass
+            return ident
         # If trusted proxy secret is also configured, allow it only when valid
         tp = _verify_via_trusted_proxy(request)
         if tp is not None:
