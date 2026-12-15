@@ -680,15 +680,11 @@ def auth_status(request: Request):
             ).fetchone()
             if row and row["status"] == "active" and row["admiral_grant_status"] == "active":
                 agent = _agent_public_view(row)
-    # AMD-01 & AMD-07: 1:1 Google SSO -> Approved Agent Manifest auto-resolution
-    if agent is None and shq.authenticated and shq.service_role in ("admiral", "chairman") and shq.username:
-        with db() as c:
-            row = c.execute(
-                "SELECT * FROM agents WHERE account_binding=? AND status='active' AND admiral_grant_status='active'",
-                (shq.username,),
-            ).fetchone()
-            if row:
-                agent = _agent_public_view(row)
+    # Order E04: Agent browser session requires BOTH credential-backed agentplace_session
+    # AND (when admin-auth UDS is active) a valid Server-HQ Admiral session matching account_binding.
+    if agent is not None and os.environ.get("AGENTPLACE_ADMIN_AUTH_SOCK", "").strip():
+        if not shq.authenticated or shq.service_role not in ("admiral", "chairman"):
+            agent = None
     with db() as c:
         mode = "ORCHESTRATION_ACTIVE" if is_orchestration_active(c) else "CHAT_ONLY"
     return {
@@ -1501,10 +1497,18 @@ def enroll_activate(body: EnrollActivateIn, request: Request):
 
 
 @app.post("/agentplace/api/v1/session")
-def agent_session(body: dict[str, Any]):
+def agent_session(body: dict[str, Any], request: Request):
     agent = agent_from_token(body.get("token", ""))
     if agent is None or agent["status"] != "active" or agent.get("admiral_grant_status", "active") != "active":
         raise HTTPException(401, {"error": "invalid_token"})
+    # Order E04 & AMD-01: When admin-auth UDS is configured, verify Google Admiral session & 1:1 binding!
+    if os.environ.get("AGENTPLACE_ADMIN_AUTH_SOCK", "").strip():
+        shq = resolve_server_hq_identity(request, target_uri="/agentplace/", method_override="GET")
+        if not shq.authenticated or shq.service_role not in ("admiral", "chairman"):
+            raise HTTPException(403, {"error": "admiral_grant_required"})
+        binding = (agent.get("account_binding") or "").strip()
+        if binding and shq.username != binding:
+            raise HTTPException(403, {"error": "account_binding_mismatch"})
     sess = secrets.token_urlsafe(32)
     with db(immediate=True) as c:
         c.execute(
