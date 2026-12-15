@@ -1885,8 +1885,9 @@ async def ws_endpoint(ws: WebSocket):
         await ws.close(code=4401)
         return
 
-    # AMD-02: Initial external Server-HQ re-verification for browser-cookie WebSockets
-    if not bearer_token and os.environ.get("AGENTPLACE_ADMIN_AUTH_SOCK", "").strip():
+    # AMD-02: Initial external Server-HQ re-verification when browser SSO cookie is present
+    has_sso_cookie = ("__Secure-hd2lab_admin=" in cookie_header) or ("__Host-hd2lab_admin=" in cookie_header)
+    if has_sso_cookie and os.environ.get("AGENTPLACE_ADMIN_AUTH_SOCK", "").strip():
         shq = verify_ws_cookie_session(cookie_header)
         binding = (agent.get("account_binding") or "").strip()
         if not shq or not shq.authenticated or shq.service_role not in ("admiral", "chairman") or (binding and shq.username != binding):
@@ -1926,7 +1927,7 @@ async def ws_endpoint(ws: WebSocket):
                     if not tok_ok:
                         await ws.close(code=4401)
                         return
-            if not bearer_token and os.environ.get("AGENTPLACE_ADMIN_AUTH_SOCK", "").strip():
+            if has_sso_cookie and os.environ.get("AGENTPLACE_ADMIN_AUTH_SOCK", "").strip():
                 shq = verify_ws_cookie_session(cookie_header)
                 binding = (cur["account_binding"] or "").strip()
                 if not shq or not shq.authenticated or shq.service_role not in ("admiral", "chairman") or (binding and shq.username != binding):
