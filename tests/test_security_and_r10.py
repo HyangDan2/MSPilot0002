@@ -741,3 +741,74 @@ def test_sec11_persona_overlord_only_audit_and_no_privilege_escalation():
     # Audit log recorded both persona_update versions
     audits = client.get("/admin/agentplace/api/v1/audit", headers=OVERLORD_HEADERS).json()
     assert any(a["action"] == "persona_update" and "agent=choseol version=2" in a["detail"] for a in audits)
+
+
+def test_sec12_token_only_agent_password_login_and_last_ip():
+    """Token-only agent creation (no Google binding), API Bearer auth, last_ip tracking,
+    password login + immediate session invalidation on password change, and zero hash leakage.
+    """
+    # 1. Create token-only agent with optional login_id + password (no account_binding)
+    r_create = client.post(
+        "/admin/agentplace/api/v1/agents",
+        json={
+            "id": "token-bot",
+            "display_name": "TokenBot",
+            "account_binding": "",
+            "login_id": "tokenbot",
+            "password": "CorrectHorseBattery99!",
+            "position": "Engineer",
+        },
+        headers=OVERLORD_HEADERS,
+    )
+    assert r_create.status_code == 200
+    assert r_create.json()["login_id"] == "tokenbot"
+
+    # 2. Admin list must expose has_password=True and NEVER leak password_hash
+    agents = client.get("/admin/agentplace/api/v1/agents", headers=OVERLORD_HEADERS).json()
+    bot = next(a for a in agents if a["id"] == "token-bot")
+    assert bot["has_password"] is True
+    assert "password_hash" not in bot
+
+    # 3. Issue API token -> Bearer auth works without any Google OAuth cookie
+    tok = client.post("/admin/agentplace/api/v1/agents/token-bot/token", headers=OVERLORD_HEADERS).json()["token"]
+    ctx = client.get("/agentplace/api/v1/context", headers={"Authorization": f"Bearer {tok}", "X-Real-IP": "10.0.0.42"})
+    assert ctx.status_code == 200
+    assert ctx.json()["actor_kind"] == "agent"
+    assert "persona" in ctx.json()["endpoints"]
+
+    # last_ip is recorded in admin manifest
+    agents2 = client.get("/admin/agentplace/api/v1/agents", headers=OVERLORD_HEADERS).json()
+    bot2 = next(a for a in agents2 if a["id"] == "token-bot")
+    assert bot2["last_ip"] == "10.0.0.42"
+
+    # 4. Wrong password rejected (401), right password issues 30-day session cookie
+    assert client.post(
+        "/agentplace/api/v1/login",
+        json={"login_id": "tokenbot", "password": "wrong-password"},
+    ).status_code == 401
+
+    login_r = client.post(
+        "/agentplace/api/v1/login",
+        json={"login_id": "tokenbot", "password": "CorrectHorseBattery99!"},
+    )
+    assert login_r.status_code == 200
+    sess_cookie = login_r.cookies.get("agentplace_session")
+    assert sess_cookie
+
+    # Session cookie authenticates /auth/status & /rooms
+    st = client.get("/agentplace/api/v1/auth/status", cookies={"agentplace_session": sess_cookie}).json()
+    assert st["can_write"] is True and st["agent"]["id"] == "token-bot"
+
+    # 5. Password change immediately invalidates existing browser sessions
+    assert client.patch(
+        "/admin/agentplace/api/v1/agents/token-bot",
+        json={"password": "NewStrongPassword88!"},
+        headers=OVERLORD_HEADERS,
+    ).status_code == 200
+    st_after = client.get("/agentplace/api/v1/auth/status", cookies={"agentplace_session": sess_cookie}).json()
+    assert st_after["can_write"] is False and st_after["agent"] is None
+
+    # 6. Token revoke immediately blocks Bearer API calls
+    assert client.post("/admin/agentplace/api/v1/agents/token-bot/token/revoke", headers=OVERLORD_HEADERS).status_code == 200
+    assert client.get("/agentplace/api/v1/context", headers={"Authorization": f"Bearer {tok}"}).status_code == 401
+

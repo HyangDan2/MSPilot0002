@@ -268,6 +268,8 @@ CREATE TABLE IF NOT EXISTS agents(
   id TEXT PRIMARY KEY,
   agent_uuid TEXT UNIQUE,
   account_binding TEXT DEFAULT '',
+  login_id TEXT DEFAULT '',
+  password_hash TEXT DEFAULT '',
   display_name TEXT NOT NULL,
   avatar TEXT DEFAULT '',
   description TEXT DEFAULT '',
@@ -282,7 +284,8 @@ CREATE TABLE IF NOT EXISTS agents(
   credential_status TEXT NOT NULL DEFAULT 'none',
   presence TEXT NOT NULL DEFAULT 'offline',
   created_at REAL NOT NULL,
-  last_seen REAL
+  last_seen REAL,
+  last_ip TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS enrollment_codes(
@@ -546,7 +549,14 @@ def init_db() -> None:
         # Backward-compatible migrations for existing RC.1 SQLite DBs
         _ensure_column(c, "agents", "agent_uuid", "TEXT")
         _ensure_column(c, "agents", "account_binding", "TEXT DEFAULT ''")
+        _ensure_column(c, "agents", "login_id", "TEXT DEFAULT ''")
+        _ensure_column(c, "agents", "password_hash", "TEXT DEFAULT ''")
+        _ensure_column(c, "agents", "last_ip", "TEXT DEFAULT ''")
         _ensure_column(c, "agents", "position", "TEXT NOT NULL DEFAULT 'Agent'")
+        c.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_login_id "
+            "ON agents(LOWER(login_id)) WHERE login_id IS NOT NULL AND login_id != ''"
+        )
         _ensure_column(c, "agents", "capabilities", "TEXT NOT NULL DEFAULT '[\"chat:read\",\"chat:write\"]'")
         _ensure_column(c, "agents", "allowed_channels", "TEXT NOT NULL DEFAULT '[\"*\"]'")
         _ensure_column(c, "agents", "project_scope", "TEXT NOT NULL DEFAULT '[\"*\"]'")

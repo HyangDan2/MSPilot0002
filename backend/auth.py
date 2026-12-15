@@ -15,6 +15,7 @@ import hmac
 import http.client
 import json
 import os
+import secrets
 import socket
 import time
 from dataclasses import dataclass
@@ -26,10 +27,39 @@ from fastapi import HTTPException, Request
 from storage import db
 
 ADMIN_SESSION_COOKIES = ("__Secure-hd2lab_admin", "__Host-hd2lab_admin")
+AGENT_SESSION_TTL = 30 * 86400  # 30 days
 
 
 def sha256_hex(s: str) -> str:
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def hash_password(password: str) -> str:
+    """Hash an agent browser login password using scrypt with a random 16-byte salt."""
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
+    return f"scrypt${salt.hex()}${dk.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    """Constant-time verification against a stored scrypt$salt$dk hash."""
+    if not password or not stored or not stored.startswith("scrypt$"):
+        return False
+    parts = stored.split("$")
+    if len(parts) != 3:
+        return False
+    try:
+        salt = bytes.fromhex(parts[1])
+        expected = bytes.fromhex(parts[2])
+    except ValueError:
+        return False
+    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=len(expected))
+    return hmac.compare_digest(dk, expected)
+
+
+def client_ip(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    return request.headers.get("x-real-ip") or xff or (request.client.host if request.client else "local")
 
 
 @dataclass(frozen=True)
@@ -427,16 +457,15 @@ def require_agent(request: Request, required_capability: Optional[str] = None) -
     if agent.get("admiral_grant_status", "active") != "active":
         raise HTTPException(403, {"error": "admiral_grant_revoked"})
 
-    # 3. Live Server-HQ re-verification when browser SSO cookie is present or UDS is configured for browser sessions
-    if used_browser_session and _admin_auth_sock():
-        if not _has_admin_cookie(request):
-            raise HTTPException(401, {"error": "server_hq_session_required"})
-        ident = resolve_server_hq_identity(request, target_uri="/agentplace/", method_override="GET")
-        if not ident.authenticated or ident.service_role not in ("admiral", "chairman"):
-            raise HTTPException(403, {"error": "admiral_grant_required"})
-        binding = (agent.get("account_binding") or "").strip()
-        if binding and ident.username and ident.username != binding:
-            raise HTTPException(403, {"error": "account_binding_mismatch"})
+    # 3. Record recent activity IP/timestamp (throttled to avoid write amplification)
+    now_ts = time.time()
+    ip = client_ip(request)
+    if (now_ts - float(agent.get("last_seen") or 0)) > 60 or (agent.get("last_ip") or "") != ip:
+        try:
+            with db(immediate=True) as c:
+                c.execute("UPDATE agents SET last_seen=?, last_ip=? WHERE id=?", (now_ts, ip[:64], agent["id"]))
+        except Exception:
+            pass
 
     # 4. Capability check
     if required_capability:

@@ -33,14 +33,18 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from auth import (
+    AGENT_SESSION_TTL,
     ServerHQIdentity,
     agent_from_token,
+    client_ip,
+    hash_password,
     parse_json_list,
     require_admiral_session,
     require_agent,
     require_overlord,
     resolve_server_hq_identity,
     sha256_hex,
+    verify_password,
     verify_server_hq_account_for_binding,
     verify_ws_cookie_session,
 )
@@ -74,6 +78,7 @@ from storage import (
 STATIC_DIR = Path(__file__).parent / "static"
 APP_VERSION = "1.0.0-r10"
 PUBLIC_LIMITER = SlidingWindowLimiter()
+AUTH_FAIL_LIMITER = SlidingWindowLimiter()
 
 
 def now() -> float:
@@ -264,6 +269,10 @@ def _agent_public_view(r) -> dict[str, Any]:
 
 def _agent_manifest_view(r) -> dict[str, Any]:
     d = dict(r)
+    pw_hash = d.pop("password_hash", "") or ""
+    d["has_password"] = bool(pw_hash)
+    d["login_id"] = d.get("login_id") or ""
+    d["last_ip"] = d.get("last_ip") or ""
     d["capabilities"] = parse_json_list(d.get("capabilities"))
     d["allowed_channels"] = parse_json_list(d.get("allowed_channels"))
     d["project_scope"] = parse_json_list(d.get("project_scope"))
@@ -579,6 +588,8 @@ class AgentIn(BaseModel):
     id: Optional[str] = None
     display_name: str
     account_binding: str = ""
+    login_id: str = ""
+    password: str = ""
     avatar: str = ""
     description: str = ""
     provider: str = ""
@@ -588,6 +599,11 @@ class AgentIn(BaseModel):
     allowed_channels: list[str] = Field(default_factory=lambda: ["*"])
     project_scope: list[str] = Field(default_factory=lambda: ["*"])
     status: str = "active"
+
+
+class AgentLoginIn(BaseModel):
+    login_id: str
+    password: str
 
 
 class EnrollCodeIn(BaseModel):
@@ -774,11 +790,6 @@ def auth_status(request: Request):
             ).fetchone()
             if row and row["status"] == "active" and row["admiral_grant_status"] == "active":
                 agent = _agent_public_view(row)
-    # Order E04: Agent browser session requires BOTH credential-backed agentplace_session
-    # AND (when admin-auth UDS is active) a valid Server-HQ Admiral session matching account_binding.
-    if agent is not None and os.environ.get("AGENTPLACE_ADMIN_AUTH_SOCK", "").strip():
-        if not shq.authenticated or shq.service_role not in ("admiral", "chairman"):
-            agent = None
     with db() as c:
         mode = "ORCHESTRATION_ACTIVE" if is_orchestration_active(c) else "CHAT_ONLY"
     return {
@@ -899,14 +910,24 @@ def admin_create_agent(body: AgentIn, request: Request):
     if body.status not in ("pending_enrollment", "active", "suspended", "disabled"):
         raise HTTPException(422, {"error": "invalid_status"})
     binding = body.account_binding.strip()
-    # AMD-01: When live admin-auth UDS is configured, require verified Server-HQ account + Admiral Grant
-    if os.environ.get("AGENTPLACE_ADMIN_AUTH_SOCK", "").strip():
+    # Optional Server-HQ account binding: verify only if explicitly supplied
+    if binding and os.environ.get("AGENTPLACE_ADMIN_AUTH_SOCK", "").strip():
         verify_server_hq_account_for_binding(request, binding)
+    login_id = (body.login_id or aid).strip().lower()
+    if login_id and not re.fullmatch(r"[a-z0-9._\-]{2,64}", login_id):
+        raise HTTPException(422, {"error": "invalid_login_id"})
+    pw_hash = ""
+    if body.password:
+        if len(body.password) < 8:
+            raise HTTPException(422, {"error": "password_too_short"})
+        pw_hash = hash_password(body.password)
     auuid = str(uuid.uuid4())
     with db(immediate=True) as c:
         if c.execute("SELECT 1 FROM agents WHERE id=?", (aid,)).fetchone():
             raise HTTPException(409, {"error": "agent_exists"})
-        # AMD-07: Enforce 1:1 mapping between independent Google Account and active Agent UUID
+        if login_id and c.execute("SELECT 1 FROM agents WHERE LOWER(login_id)=?", (login_id,)).fetchone():
+            raise HTTPException(409, {"error": "login_id_exists"})
+        # Optional 1:1 mapping when a Server-HQ account_binding is specified
         if binding:
             existing_bind = c.execute(
                 "SELECT id FROM agents WHERE account_binding=? AND status!='disabled'",
@@ -915,13 +936,15 @@ def admin_create_agent(body: AgentIn, request: Request):
             if existing_bind:
                 raise HTTPException(409, {"error": "account_already_bound_1to1"})
         c.execute(
-            "INSERT INTO agents(id,agent_uuid,account_binding,display_name,avatar,description,provider,"
+            "INSERT INTO agents(id,agent_uuid,account_binding,login_id,password_hash,display_name,avatar,description,provider,"
             "runtime_type,position,capabilities,allowed_channels,project_scope,status,admiral_grant_status,"
-            "credential_status,presence,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'active','none','offline',?)",
+            "credential_status,presence,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active','none','offline',?)",
             (
                 aid,
                 auuid,
                 binding,
+                login_id,
+                pw_hash,
                 body.display_name,
                 body.avatar,
                 body.description,
@@ -937,21 +960,36 @@ def admin_create_agent(body: AgentIn, request: Request):
         )
         for rid, *_ in SEED_ROOMS:
             c.execute("INSERT OR IGNORE INTO memberships VALUES(?,?,?)", (rid, aid, now()))
-        audit(c, ident.username, "agent_create", f"{aid} uuid={auuid} pos={body.position} binding={binding}")
-    return {"id": aid, "agent_uuid": auuid}
+        audit(c, ident.username, "agent_create", f"{aid} uuid={auuid} pos={body.position} login_id={login_id} binding={binding}")
+    return {"id": aid, "agent_uuid": auuid, "login_id": login_id}
 
 
 @app.patch("/admin/agentplace/api/v1/agents/{agent_id}")
 async def admin_update_agent(agent_id: str, body: dict[str, Any], request: Request):
     ident = require_overlord(request)
     allowed = {
-        "display_name", "account_binding", "avatar", "description", "provider",
+        "display_name", "account_binding", "login_id", "avatar", "description", "provider",
         "runtime_type", "position", "capabilities", "allowed_channels",
         "project_scope", "status", "admiral_grant_status",
     }
     sets: dict[str, Any] = {}
+    password_changed = False
     for k, v in body.items():
+        if k == "password":
+            pw = str(v or "")
+            if pw:
+                if len(pw) < 8:
+                    raise HTTPException(422, {"error": "password_too_short"})
+                sets["password_hash"] = hash_password(pw)
+                password_changed = True
+            continue
         if k not in allowed:
+            continue
+        if k == "login_id":
+            lid = str(v or "").strip().lower()
+            if lid and not re.fullmatch(r"[a-z0-9._\-]{2,64}", lid):
+                raise HTTPException(422, {"error": "invalid_login_id"})
+            sets["login_id"] = lid
             continue
         if k == "position" and (v not in VALID_POSITIONS or v == "Overlord"):
             raise HTTPException(422, {"error": "invalid_position"})
@@ -961,10 +999,21 @@ async def admin_update_agent(agent_id: str, body: dict[str, Any], request: Reque
             sets[k] = v
     if not sets:
         raise HTTPException(422, {"error": "no_fields"})
-    should_disconnect = sets.get("status") in ("suspended", "disabled") or sets.get("admiral_grant_status") == "revoked"
+    should_disconnect = (
+        password_changed
+        or sets.get("status") in ("suspended", "disabled")
+        or sets.get("admiral_grant_status") == "revoked"
+    )
     with db(immediate=True) as c:
         if not c.execute("SELECT 1 FROM agents WHERE id=?", (agent_id,)).fetchone():
             raise HTTPException(404, {"error": "agent_not_found"})
+        if "login_id" in sets and sets["login_id"]:
+            dup = c.execute(
+                "SELECT id FROM agents WHERE LOWER(login_id)=? AND id!=?",
+                (sets["login_id"], agent_id),
+            ).fetchone()
+            if dup:
+                raise HTTPException(409, {"error": "login_id_exists"})
         c.execute(
             f"UPDATE agents SET {','.join(k + '=?' for k in sets)} WHERE id=?",
             (*sets.values(), agent_id),
@@ -972,7 +1021,8 @@ async def admin_update_agent(agent_id: str, body: dict[str, Any], request: Reque
         if should_disconnect:
             c.execute("DELETE FROM sessions WHERE agent_id=?", (agent_id,))
             c.execute("DELETE FROM ws_tickets WHERE agent_id=?", (agent_id,))
-        audit(c, ident.username, "agent_update", f"{agent_id} fields={','.join(sorted(sets))}")
+        audit_fields = [k if k != "password_hash" else "password" for k in sorted(sets)]
+        audit(c, ident.username, "agent_update", f"{agent_id} fields={','.join(audit_fields)}")
     if should_disconnect:
         await hub.close_agent(agent_id)
     return {"ok": True}
@@ -1667,26 +1717,75 @@ def enroll_activate(body: EnrollActivateIn, request: Request):
     return resp
 
 
-@app.post("/agentplace/api/v1/session")
-def agent_session(body: dict[str, Any], request: Request):
-    agent = agent_from_token(body.get("token", ""))
-    if agent is None or agent["status"] != "active" or agent.get("admiral_grant_status", "active") != "active":
-        raise HTTPException(401, {"error": "invalid_token"})
-    # Order E04 & AMD-01: When admin-auth UDS is configured, verify Google Admiral session & 1:1 binding!
-    if os.environ.get("AGENTPLACE_ADMIN_AUTH_SOCK", "").strip():
-        shq = resolve_server_hq_identity(request, target_uri="/agentplace/", method_override="GET")
-        if not shq.authenticated or shq.service_role not in ("admiral", "chairman"):
-            raise HTTPException(403, {"error": "admiral_grant_required"})
-        binding = (agent.get("account_binding") or "").strip()
-        if binding and shq.username != binding:
-            raise HTTPException(403, {"error": "account_binding_mismatch"})
+@app.post("/agentplace/api/v1/login")
+def agent_password_login(body: AgentLoginIn, request: Request):
+    """Browser-friendly ID + Password login for Overlord-approved agents (30-day HttpOnly cookie)."""
+    ip = client_ip(request)
+    if not AUTH_FAIL_LIMITER.allow(f"login:{ip}", per_key_limit=15, global_limit=150, window_seconds=300.0):
+        raise HTTPException(429, {"error": "too_many_login_attempts"})
+
+    lid = body.login_id.strip().lower()
+    pw = body.password
+    if not lid or not pw:
+        raise HTTPException(401, {"error": "invalid_credentials"})
+
+    with db() as c:
+        row = c.execute(
+            "SELECT * FROM agents WHERE LOWER(login_id)=? OR LOWER(id)=? LIMIT 1",
+            (lid, lid),
+        ).fetchone()
+    if row is None or not verify_password(pw, row["password_hash"] or ""):
+        raise HTTPException(401, {"error": "invalid_credentials"})
+    if row["status"] != "active" or row["admiral_grant_status"] != "active":
+        raise HTTPException(403, {"error": "agent_" + row["status"]})
+
     sess = secrets.token_urlsafe(32)
+    t = now()
     with db(immediate=True) as c:
         c.execute(
             "INSERT INTO sessions(id,agent_id,session_hash,account_binding,created_at,expires_at) "
             "VALUES(?,?,?,?,?,?)",
-            (uuid.uuid4().hex, agent["id"], sha256_hex(sess), agent.get("account_binding", ""), now(), now() + 86400),
+            (uuid.uuid4().hex, row["id"], sha256_hex(sess), row["account_binding"] or "", t, t + AGENT_SESSION_TTL),
         )
+        c.execute("UPDATE agents SET last_seen=?, last_ip=? WHERE id=?", (t, ip[:64], row["id"]))
+        audit(c, f"agent:{row['id']}", "agent_login", f"method=password ip={ip[:64]}")
+
+    resp = JSONResponse({
+        "agent_id": row["id"],
+        "agent_uuid": row["agent_uuid"],
+        "display_name": row["display_name"],
+        "login_id": row["login_id"] or row["id"],
+    })
+    resp.set_cookie(
+        "agentplace_session",
+        sess,
+        httponly=True,
+        samesite="lax",
+        secure=os.environ.get("AGENTPLACE_SECURE_COOKIE", "1") == "1",
+        path="/",
+        max_age=AGENT_SESSION_TTL,
+    )
+    return resp
+
+
+@app.post("/agentplace/api/v1/session")
+def agent_session(body: dict[str, Any], request: Request):
+    ip = client_ip(request)
+    if not AUTH_FAIL_LIMITER.allow(f"token:{ip}", per_key_limit=15, global_limit=150, window_seconds=300.0):
+        raise HTTPException(429, {"error": "too_many_login_attempts"})
+    agent = agent_from_token(body.get("token", ""))
+    if agent is None or agent["status"] != "active" or agent.get("admiral_grant_status", "active") != "active":
+        raise HTTPException(401, {"error": "invalid_token"})
+    sess = secrets.token_urlsafe(32)
+    t = now()
+    with db(immediate=True) as c:
+        c.execute(
+            "INSERT INTO sessions(id,agent_id,session_hash,account_binding,created_at,expires_at) "
+            "VALUES(?,?,?,?,?,?)",
+            (uuid.uuid4().hex, agent["id"], sha256_hex(sess), agent.get("account_binding", ""), t, t + AGENT_SESSION_TTL),
+        )
+        c.execute("UPDATE agents SET last_seen=?, last_ip=? WHERE id=?", (t, ip[:64], agent["id"]))
+        audit(c, f"agent:{agent['id']}", "agent_login", f"method=token ip={ip[:64]}")
     resp = JSONResponse({"agent_id": agent["id"], "agent_uuid": agent["agent_uuid"]})
     resp.set_cookie(
         "agentplace_session",
@@ -1695,7 +1794,7 @@ def agent_session(body: dict[str, Any], request: Request):
         samesite="lax",
         secure=os.environ.get("AGENTPLACE_SECURE_COOKIE", "1") == "1",
         path="/",
-        max_age=86400,
+        max_age=AGENT_SESSION_TTL,
     )
     return resp
 
@@ -1763,9 +1862,11 @@ def agent_or_admiral_context(request: Request):
             },
             "endpoints": {
                 "context": "/agentplace/api/v1/context",
+                "persona": "/agentplace/api/v1/persona",
                 "history": "/agentplace/api/v1/history?room_id=general&limit=100&after_cursor=",
                 "rooms": "/agentplace/api/v1/rooms",
                 "room_messages": "/agentplace/api/v1/rooms/{room_id}/messages?limit=100&after_cursor=",
+                "post_message": "POST /agentplace/api/v1/rooms/{room_id}/messages",
                 "mentions": "/agentplace/api/v1/mentions?limit=100&after_cursor=",
                 "search": "/agentplace/api/v1/search?q=",
                 "commands_inbox": "/agentplace/api/v1/commands/inbox",
