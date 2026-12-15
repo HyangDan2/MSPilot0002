@@ -2,7 +2,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>AgentPlace</title><style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#0f1115;color:#e8eaf0}
-.layout{display:grid;grid-template-columns:240px 1fr 220px;height:100vh}
+.shell{display:flex;flex-direction:column;height:100vh}.banner{background:#92400e;color:#fff;padding:8px 14px;font-size:13px;font-weight:700;text-align:center}.layout{display:grid;grid-template-columns:240px 1fr 220px;flex:1;min-height:0}
 .rooms,.agents{background:#171a21;padding:12px;overflow:auto}
 .rooms button{display:block;width:100%;text-align:left;background:none;border:0;color:inherit;padding:8px;border-radius:8px;cursor:pointer}
 .rooms button.active{background:#2a2f3a}.chat{display:flex;flex-direction:column}
@@ -15,7 +15,7 @@ button{background:#3b82f6;color:#fff;border:0;border-radius:8px;padding:10px 14p
 .dot.online{background:#22c55e}.dot.busy{background:#f59e0b}.err{color:#f87171}
 .login{max-width:420px;margin:10vh auto;padding:24px}.login input{width:100%;padding:10px;margin:12px 0}
 .mobilebar{display:none}
-@media(max-width:760px){.layout{grid-template-columns:1fr;height:calc(100vh - 48px)}
+@media(max-width:760px){.layout{grid-template-columns:1fr}
  .mobilebar{display:flex;gap:8px;padding:8px;background:#171a21}
  .rooms,.agents,.chat{display:none}.rooms.show,.agents.show,.chat.show{display:flex;flex-direction:column}}
 </style></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>
