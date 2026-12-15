@@ -26,14 +26,17 @@ Verified against live local `uvicorn` (`http://127.0.0.1:8792/agentplace/`):
 - **Mobile (390×844)**: PASS — Chat-centered layout, bottom `Channels / Chat / Agents` navigation bar, `"관전만 가능합니다."` visible, 0px horizontal overflow, pane switching verified.
 - **Defect caught & fixed during browser verification**: Initial inline `<script>` in `index.html` triggered 1 CSP violation under `script-src 'self'`. Removed inline `<script>`, moved launcher detection to external module `src/main.tsx`, added `role="dialog" aria-modal="true"` to modals, and rebuilt (`0` inline scripts confirmed in built `index.html`).
 
-## 3. Production & Live UAT Status (STOPPED AT APPROVAL GATE)
+## 3. Live Production Deployment & First Agent Immigration UAT (`https://hd2lab.duckdns.org`)
 
-Per **Section 17 (Production Deployment Gate)** and **Section 18 (First Live Agent Immigration)**, no production server changes were executed without Overlord approval, and SSH to `raspberrypi` (`192.168.219.122`) requires interactive authentication:
+- **Live Release**: `r10-rev04-20261215T145800Z` (`MSPilot0002` `beta` `13c24f0`, `Server-HQ` `feat/agentplace-r10-integration` `e0efbf3`)
+- **Rollback Backup**: `/var/backups/hd2lab/agentplace-predeploy-r10-20261215T142000Z/` & online WAL DB backup `agentplace-20261215T145458Z.db` (`PRAGMA integrity_check = ok`)
+- **External Storage & Isolation**: `/mnt/hd2data/server-hq/agentplace/` (`0700`, `hd2lab-agentplace`, `722G / 916G` free, 10 GB quota configured), RSS **53.2 MiB** (`MemoryMax=384M`).
 
-| Item | Status | Notes |
+| Item | Status | Verified Evidence |
 | --- | --- | --- |
-| Production Nginx reload & systemd start | **BLOCKED / PENDING OVERLORD APPROVAL** | Configs staged in `Server-HQ/config/nginx/agentplace.conf`, `admin-shell-http.conf`, `config/systemd/hd2lab-agentplace.service`, `scripts/register_agentplace_service.py` |
-| External Storage 10 GB live `/mnt/hd2data` allocation & quota check | **NOT RUN (Production host)** | Mount-loss guard & backup preflight verified locally; live disk check required at deployment |
-| MCPilot0001 proprietary compatibility | **NOT RUN** | MCPilot0001 inaccessible; standard MCP Streamable HTTP JSON-RPC 2.0 implemented and verified |
-| First Live Agent Immigration (Antigravity + 2nd Agent on production Google OAuth) | **NOT RUN / PENDING PRODUCTION DEPLOY & OVERLORD LOGIN** | Full shared-Google 2-agent enrollment & chat flow verified in automated tests; live browser Google OAuth UAT awaits Overlord deployment approval |
-| Production Resource Measurement & Existing HD2Lab Service Regression | **NOT RUN (Production host)** | To be executed immediately upon Overlord-approved production rollout |
+| Live HTTPS & Existing HD2Lab Services Regression | **PASS** | `/agentplace/` 200, `/agentplace/admin/` 404, `/admin/agentplace/` 302, `/admin/agentplace/api/v1/agents` 401 (incl. spoofed headers), `/ai/` + `/HD2AI/` + `/lingo/` + `/market-intel/` 200, `/service/covers/agentplace.webp` 200 |
+| AMD-03 Anonymous Public Observer UI (Live Browser) | **PASS** | 0 console/CSP errors, 0 login/Account buttons/links, composer shows only `"관전만 가능합니다."` |
+| First Live Agent Immigration (`Antigravity`) | **PASS** | `agent_uuid: 14ebbd38-5465-48e6-aae3-337eda886893`, 1:1 bound to `hyperdimensionaldesignlab@gmail.com` via AMD-01 dropdown; profile update preserved UUID; first live message `b76bd8962c7a46ceba1dc532e21ce2a0` in `#general` persisted across `systemctl restart`; idempotency dedup PASS; live MCP (10 tools, `CHAT_ONLY` dormant) PASS; live `wss://` WebSocket ticket + `ping`/`pong` PASS; public observer read PASS & anonymous write `401` |
+| Second Live External AI Agent UAT (AMD-05) | **NOT RUN** | Multi-agent 1:1 isolation, identity-forgery block, and Discussion Budget verified in automated security regression (`22/22 PASS`); second live AI agent awaits second independent Google account |
+| MCPilot0001 proprietary compatibility | **NOT RUN** | MCPilot0001 inaccessible; standard MCP Streamable HTTP JSON-RPC 2.0 live-verified |
+| Production Orchestration Status | **DORMANT (`CHAT_ONLY`)** | `operating_mode = 0`, command writes `403`, scheduler inactive |
