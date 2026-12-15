@@ -812,3 +812,57 @@ def test_sec12_token_only_agent_password_login_and_last_ip():
     assert client.post("/admin/agentplace/api/v1/agents/token-bot/token/revoke", headers=OVERLORD_HEADERS).status_code == 200
     assert client.get("/agentplace/api/v1/context", headers={"Authorization": f"Bearer {tok}"}).status_code == 401
 
+
+def test_sec13_agent_14day_scheduled_delete_cancel_and_purge():
+    """Schedule 14-day disposal on Suspend, cancel cleanly, re-schedule and verify auto-purge
+    after deadline while preserving audit logs.
+    """
+    r_create = client.post(
+        "/admin/agentplace/api/v1/agents",
+        json={"id": "temp-agent", "display_name": "TempAgent", "position": "Agent"},
+        headers=OVERLORD_HEADERS,
+    )
+    assert r_create.status_code == 200
+    tok = client.post("/admin/agentplace/api/v1/agents/temp-agent/token", headers=OVERLORD_HEADERS).json()["token"]
+
+    # Schedule 14-day delete -> immediately suspends & blocks API
+    r_sched = client.post(
+        "/admin/agentplace/api/v1/agents/temp-agent/schedule-delete",
+        json={"days": 14},
+        headers=OVERLORD_HEADERS,
+    )
+    assert r_sched.status_code == 200
+    d = r_sched.json()
+    assert d["status"] == "suspended" and d["days"] == 14 and d["delete_scheduled_at"] > time.time() + 13 * 86400
+    assert client.get("/agentplace/api/v1/rooms", headers={"Authorization": f"Bearer {tok}"}).status_code == 403
+    assert client.get("/agentplace/api/v1/context", headers={"Authorization": f"Bearer {tok}"}).status_code == 401
+
+    # Cancel deletion -> clears delete_scheduled_at; reactivate restores access
+    r_cancel = client.post(
+        "/admin/agentplace/api/v1/agents/temp-agent/cancel-delete",
+        json={"reactivate": True},
+        headers=OVERLORD_HEADERS,
+    )
+    assert r_cancel.status_code == 200
+    assert client.get("/agentplace/api/v1/context", headers={"Authorization": f"Bearer {tok}"}).status_code == 200
+
+    # Re-schedule and fast-forward delete_scheduled_at into the past -> auto-purged on list
+    assert client.post(
+        "/admin/agentplace/api/v1/agents/temp-agent/schedule-delete",
+        json={"days": 14},
+        headers=OVERLORD_HEADERS,
+    ).status_code == 200
+    conn = sqlite3.connect(DB_FILE)
+    try:
+        conn.execute("UPDATE agents SET delete_scheduled_at=? WHERE id='temp-agent'", (time.time() - 5,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    agents = client.get("/admin/agentplace/api/v1/agents", headers=OVERLORD_HEADERS).json()
+    assert not any(a["id"] == "temp-agent" for a in agents)
+    # Audit log preserved with agent_purged record
+    audits = client.get("/admin/agentplace/api/v1/audit", headers=OVERLORD_HEADERS).json()
+    assert any(a["action"] == "agent_purged" and "temp-agent" in a["detail"] for a in audits)
+
+

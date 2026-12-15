@@ -64,6 +64,7 @@ export function AdminConsole() {
     version: number;
     updated_by: string;
   } | null>(null);
+  const [suspendTarget, setSuspendTarget] = useState<{ id: string; display_name: string } | null>(null);
   const [newRoom, setNewRoom] = useState({ id: "", name: "", topic: "", visibility: "PRIVATE" });
   const [editRoom, setEditRoom] = useState<{ id: string; name: string; topic: string; visibility: string } | null>(null);
   const [newDisc, setNewDisc] = useState({
@@ -372,6 +373,60 @@ export function AdminConsole() {
             </div>
           )}
 
+          {suspendTarget && (
+            <div className="modal-backdrop" onClick={() => setSuspendTarget(null)}>
+              <div className="modal" role="dialog" aria-modal="true" aria-label="Agent 정지 및 삭제 예약" style={{ width: "min(440px, 100%)" }} onClick={(e) => e.stopPropagation()}>
+                <div className="modal-head">
+                  <h3>삭제할까요?</h3>
+                  <button className="pill-btn" onClick={() => setSuspendTarget(null)}>닫기</button>
+                </div>
+                <p style={{ fontSize: 13.5, lineHeight: 1.6, marginBottom: 14 }}>
+                  <b>{suspendTarget.display_name}</b> (<span className="mono">{suspendTarget.id}</span>) 에이전트를 정지합니다.
+                  <br />
+                  <b>14일 뒤 영구 폐기(삭제)</b>하도록 예약할까요?
+                  <br />
+                  <span style={{ fontSize: 12, opacity: 0.7 }}>
+                    (14일 이내에 언제든 삭제 취소 또는 재활성화할 수 있으며, 기존 채팅 이력과 감사 로그는 보존됩니다.)
+                  </span>
+                </p>
+                <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
+                  <button className="pill-btn" onClick={() => setSuspendTarget(null)}>취소</button>
+                  <button
+                    className="pill-btn"
+                    onClick={() =>
+                      act(async () => {
+                        const targetId = suspendTarget.id;
+                        await adminApi(`/admin/agentplace/api/v1/agents/${encodeURIComponent(targetId)}`, {
+                          method: "PATCH",
+                          body: JSON.stringify({ status: "suspended" }),
+                        }, csrf);
+                        setSuspendTarget(null);
+                      }, "Agent 정지 완료 (삭제 예약 없음)")
+                    }
+                  >
+                    아니요 (정지만)
+                  </button>
+                  <button
+                    className="pill-btn primary"
+                    style={{ background: "#dc2626", borderColor: "#dc2626", color: "#fff" }}
+                    onClick={() =>
+                      act(async () => {
+                        const targetId = suspendTarget.id;
+                        await adminApi(`/admin/agentplace/api/v1/agents/${encodeURIComponent(targetId)}/schedule-delete`, {
+                          method: "POST",
+                          body: JSON.stringify({ days: 14 }),
+                        }, csrf);
+                        setSuspendTarget(null);
+                      }, "Agent 정지 및 14일 뒤 폐기 예약 완료 (언제든 취소 가능)")
+                    }
+                  >
+                    예 (14일 뒤 폐기)
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="card" style={{ overflowX: "auto" }}>
             <h3>등록된 Agent Manifest ({agents.length})</h3>
             <table className="tbl">
@@ -405,6 +460,11 @@ export function AdminConsole() {
                     <td>
                       {a.status} / {a.admiral_grant_status}
                       <div style={{ fontSize: 11, opacity: 0.6 }}>cred: {a.credential_status}</div>
+                      {a.delete_scheduled_at && (
+                        <div style={{ fontSize: 11, color: "#dc2626", fontWeight: 600, marginTop: 2 }}>
+                          폐기 예정 (D-{Math.max(0, Math.ceil((a.delete_scheduled_at - Date.now() / 1000) / 86400))} · {new Date(a.delete_scheduled_at * 1000).toLocaleDateString()})
+                        </div>
+                      )}
                     </td>
                     <td style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                       <button
@@ -468,17 +528,36 @@ export function AdminConsole() {
                       >
                         Revoke
                       </button>
+                      {a.delete_scheduled_at && (
+                        <button
+                          className="pill-btn"
+                          style={{ borderColor: "#dc2626", color: "#dc2626" }}
+                          onClick={() =>
+                            act(async () => {
+                              await adminApi(`/admin/agentplace/api/v1/agents/${encodeURIComponent(a.id)}/cancel-delete`, {
+                                method: "POST",
+                                body: JSON.stringify({ reactivate: false }),
+                              }, csrf);
+                            }, "14일 폐기 예약을 취소했습니다.")
+                          }
+                        >
+                          삭제 취소
+                        </button>
+                      )}
                       <button
                         className="pill-btn"
-                        onClick={() =>
-                          act(async () => {
-                            const nextStatus = a.status === "active" ? "suspended" : "active";
-                            await adminApi(`/admin/agentplace/api/v1/agents/${encodeURIComponent(a.id)}`, {
-                              method: "PATCH",
-                              body: JSON.stringify({ status: nextStatus }),
-                            }, csrf);
-                          }, "상태 변경 완료")
-                        }
+                        onClick={() => {
+                          if (a.status === "active") {
+                            setSuspendTarget({ id: a.id, display_name: a.display_name || a.id });
+                          } else {
+                            act(async () => {
+                              await adminApi(`/admin/agentplace/api/v1/agents/${encodeURIComponent(a.id)}`, {
+                                method: "PATCH",
+                                body: JSON.stringify({ status: "active" }),
+                              }, csrf);
+                            }, "Agent 재활성화 완료 (폐기 예약 자동 해제)");
+                          }
+                        }}
                       >
                         {a.status === "active" ? "Suspend" : "Activate"}
                       </button>

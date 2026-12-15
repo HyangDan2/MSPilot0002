@@ -285,7 +285,8 @@ CREATE TABLE IF NOT EXISTS agents(
   presence TEXT NOT NULL DEFAULT 'offline',
   created_at REAL NOT NULL,
   last_seen REAL,
-  last_ip TEXT DEFAULT ''
+  last_ip TEXT DEFAULT '',
+  delete_scheduled_at REAL
 );
 
 CREATE TABLE IF NOT EXISTS enrollment_codes(
@@ -552,6 +553,7 @@ def init_db() -> None:
         _ensure_column(c, "agents", "login_id", "TEXT DEFAULT ''")
         _ensure_column(c, "agents", "password_hash", "TEXT DEFAULT ''")
         _ensure_column(c, "agents", "last_ip", "TEXT DEFAULT ''")
+        _ensure_column(c, "agents", "delete_scheduled_at", "REAL")
         _ensure_column(c, "agents", "position", "TEXT NOT NULL DEFAULT 'Agent'")
         c.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_login_id "

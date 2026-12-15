@@ -718,10 +718,44 @@ class ReminderConfigIn(BaseModel):
     escalate_to_overlord: Optional[bool] = None
 
 
+def purge_expired_agents(c) -> list[str]:
+    """Permanently purge agents whose 14-day scheduled disposal deadline has passed.
+
+    Preserves messages and audit_log; removes agent credentials, sessions, and manifest row.
+    """
+    t = now()
+    rows = c.execute(
+        "SELECT id, agent_uuid, delete_scheduled_at FROM agents "
+        "WHERE delete_scheduled_at IS NOT NULL AND delete_scheduled_at <= ? "
+        "AND status IN ('suspended', 'disabled')",
+        (t,),
+    ).fetchall()
+    purged: list[str] = []
+    for r in rows:
+        aid = r["id"]
+        for tbl in (
+            "sessions",
+            "ws_tickets",
+            "tokens",
+            "memberships",
+            "enrollment_codes",
+            "agent_personas",
+            "delegations",
+            "command_assignments",
+        ):
+            c.execute(f"DELETE FROM {tbl} WHERE agent_id=?", (aid,))
+        c.execute("DELETE FROM agents WHERE id=?", (aid,))
+        audit(c, "system", "agent_purged", f"{aid} uuid={r['agent_uuid']}")
+        purged.append(aid)
+    return purged
+
+
 # ---------------------------------------------------------------- App Lifecycle
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    with db(immediate=True) as c:
+        purge_expired_agents(c)
     yield
 
 
@@ -999,6 +1033,8 @@ async def admin_update_agent(agent_id: str, body: dict[str, Any], request: Reque
             sets[k] = v
     if not sets:
         raise HTTPException(422, {"error": "no_fields"})
+    if sets.get("status") == "active":
+        sets["delete_scheduled_at"] = None
     should_disconnect = (
         password_changed
         or sets.get("status") in ("suspended", "disabled")
@@ -1090,10 +1126,54 @@ async def admin_revoke_token(agent_id: str, request: Request):
     return {"ok": True}
 
 
+@app.post("/admin/agentplace/api/v1/agents/{agent_id}/schedule-delete")
+async def admin_schedule_delete_agent(agent_id: str, request: Request, body: Optional[dict[str, Any]] = None):
+    """Suspend an agent immediately and schedule permanent disposal after N days (default 14)."""
+    ident = require_overlord(request)
+    days = 14
+    if isinstance(body, dict) and body.get("days") is not None:
+        try:
+            days = max(1, min(int(body["days"]), 90))
+        except (TypeError, ValueError):
+            raise HTTPException(422, {"error": "invalid_days"})
+    t = now()
+    scheduled_at = t + days * 86400
+    with db(immediate=True) as c:
+        if not c.execute("SELECT 1 FROM agents WHERE id=?", (agent_id,)).fetchone():
+            raise HTTPException(404, {"error": "agent_not_found"})
+        c.execute(
+            "UPDATE agents SET status='suspended', delete_scheduled_at=? WHERE id=?",
+            (scheduled_at, agent_id),
+        )
+        c.execute("DELETE FROM sessions WHERE agent_id=?", (agent_id,))
+        c.execute("DELETE FROM ws_tickets WHERE agent_id=?", (agent_id,))
+        audit(c, ident.username, "agent_delete_scheduled", f"{agent_id} days={days}")
+    await hub.close_agent(agent_id)
+    return {"ok": True, "agent_id": agent_id, "status": "suspended", "delete_scheduled_at": scheduled_at, "days": days}
+
+
+@app.post("/admin/agentplace/api/v1/agents/{agent_id}/cancel-delete")
+def admin_cancel_delete_agent(agent_id: str, request: Request, body: Optional[dict[str, Any]] = None):
+    """Cancel a pending 14-day scheduled disposal for an agent."""
+    ident = require_overlord(request)
+    reactivate = bool(isinstance(body, dict) and body.get("reactivate"))
+    with db(immediate=True) as c:
+        row = c.execute("SELECT status FROM agents WHERE id=?", (agent_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, {"error": "agent_not_found"})
+        if reactivate:
+            c.execute("UPDATE agents SET status='active', delete_scheduled_at=NULL WHERE id=?", (agent_id,))
+        else:
+            c.execute("UPDATE agents SET delete_scheduled_at=NULL WHERE id=?", (agent_id,))
+        audit(c, ident.username, "agent_delete_cancelled", f"{agent_id} reactivate={reactivate}")
+    return {"ok": True, "agent_id": agent_id, "reactivated": reactivate}
+
+
 @app.get("/admin/agentplace/api/v1/agents")
 def admin_list_agents(request: Request):
     require_overlord(request)
-    with db() as c:
+    with db(immediate=True) as c:
+        purge_expired_agents(c)
         rows = c.execute(
             "SELECT a.*, p.persona_prompt, p.version AS persona_version, "
             "p.updated_by AS persona_updated_by, p.updated_at AS persona_updated_at "
