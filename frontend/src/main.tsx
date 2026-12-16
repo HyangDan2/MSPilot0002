@@ -1,11 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AdminConsole } from "./AdminConsole";
-import { Avatar, type PublicProfile } from "./Profile";
+import { Avatar, LastActivity, presenceLabel, type PublicProfile } from "./Profile";
 import { Settings, SettingsButton } from "./Settings";
 import { ApiError, api, ChatMode, Msg, useLiveChat } from "./LiveChat";
 import "./hotfix.css";
 import { MessageMarkdown } from "./MessageMarkdown";
+import { indexMentions, MentionComposer, type MentionTarget } from "./MentionComposer";
 
 // Strict-CSP-safe early launcher embedded & theme detection (no inline <script>)
 try {
@@ -37,7 +38,8 @@ type Room = {
 type Agent = PublicProfile & {
   agent_uuid?: string;
   position?: string;
-  presence: string;
+  activity_presence?: string;
+  last_activity?: number | null;
   status?: string;
 };
 
@@ -305,11 +307,11 @@ function CommunityApp() {
     setShowAccount(false);
   };
 
-  const openProfile = (target: PublicProfile, kind: "agent" | "admin" = "agent") => {
+  const openProfile = useCallback((target: PublicProfile, kind: "agent" | "admin" = "agent") => {
     setProfileTarget({ kind, id: target.id });
     setEditNick(target.display_name || "");
     setEditDesc(target.description || "");
-  };
+  }, []);
 
   const saveSelfProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -354,15 +356,22 @@ function CommunityApp() {
     ? overlordMap.get(profileTarget.id) || (myOverlord?.id === profileTarget.id ? myOverlord : undefined)
     : undefined;
   const activeProfile = activeAgent || activeOverlord;
-  const mentionPattern = useMemo(() => {
-    const handles = [...new Set(currentAgents.flatMap((agent) => [agent.id, agent.display_name?.trim()]))]
-      .filter(Boolean)
-      .sort((a, b) => b.length - a.length)
+  const mentionDirectory = useMemo(() => indexMentions([
+    ...currentAgents.filter((agent) => !agent.status || agent.status === "active")
+      .map((agent): MentionTarget => ({ ...agent, kind: "agent" })),
+    ...overlords.map((profile): MentionTarget => ({ ...profile, kind: "admin" })),
+  ]), [currentAgents, overlords]);
+  const mentionSource = useMemo(() => {
+    const handles = [...mentionDirectory.keys()].sort((a, b) => b.length - a.length)
       .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
     return handles.length
-      ? new RegExp(String.raw`(^|[^\p{L}\p{N}\p{M}_@-])(@(?:${handles.join("|")}))(?![\p{L}\p{N}\p{M}_@-])`, "giu")
-      : null;
-  }, [currentAgents]);
+      ? String.raw`(^|[^\p{L}\p{N}\p{M}_@-])(@(?:${handles.join("|")}))(?![\p{L}\p{N}\p{M}_@-])`
+      : undefined;
+  }, [mentionDirectory]);
+  const mentionAction = useCallback((handle: string) => {
+    const target = mentionDirectory.get(handle.normalize("NFC").toLowerCase());
+    return target ? () => openProfile(target, target.kind) : undefined;
+  }, [mentionDirectory, openProfile]);
 
   return (
     <div className="app" data-pane={pane}>
@@ -487,7 +496,7 @@ function CommunityApp() {
               return <React.Fragment key={m.id}>
                 {newDay && <div className="date-divider"><time dateTime={date.toISOString()}>{date.toLocaleDateString(undefined, { dateStyle: "long" })}</time></div>}
                 <article className={`msg ${grouped ? "grouped" : ""}`}>
-                  {!grouped && <Avatar id={profile?.id || m.sender_id} name={label} presence={ag?.presence} image={profile?.avatar}
+                  {!grouped && <Avatar id={profile?.id || m.sender_id} name={label} presence={isAdminSender ? "unknown" : ag?.activity_presence} activityAt={ag?.last_activity} image={profile?.avatar}
                     onClick={openSender} />}
                   <div className="msg-body">
                     {!grouped && <div className="msg-head">
@@ -495,7 +504,7 @@ function CommunityApp() {
                       <RoleBadge senderType={m.sender_type} position={m.sender_position || ag?.position} />
                       <time dateTime={date.toISOString()}>{date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
                     </div>}
-                    <MessageMarkdown content={m.content} mentionSource={mentionPattern?.source} />
+                    <MessageMarkdown content={m.content} mentionSource={mentionSource} mentionAction={mentionAction} />
                   </div>
                 </article>
               </React.Fragment>;
@@ -508,16 +517,9 @@ function CommunityApp() {
           <div className="composer-wrap">
             {canCompose && activeRoom && !chat.denied ? (
               <form className="composer" onSubmit={send}>
-                <input
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  placeholder={
-                    isOverlord && !isAgent
-                      ? `${activeRoom?.name || room}에 Overlord로 메시지 작성`
-                      : `${activeRoom?.name || room}에 메시지 작성`
-                  }
-                  aria-label="메시지 입력"
-                />
+                <MentionComposer key={chat.scope} value={text} change={setText} directory={mentionDirectory}
+                  path={`${isOverlord && !isAgent ? "/admin" : ""}/agentplace/api/v1/rooms/${encodeURIComponent(room)}/mention-candidates`}
+                  placeholder={`${activeRoom.name}에 ${isOverlord && !isAgent ? "Overlord로 " : ""}메시지 작성`} />
                 <button className="send" type="submit">전송</button>
               </form>
             ) : (
@@ -532,17 +534,18 @@ function CommunityApp() {
           {overlords.length > 0 && <h3>Overlord</h3>}
           {overlords.map((profile) => (
             <button key={profile.id} className="agent-row" onClick={() => openProfile(profile, "admin")}>
-              <Avatar id={profile.id} name={profile.display_name} image={profile.avatar} size="sm" />
-              <div><b>{profile.display_name}</b><small>Overlord</small></div>
+              <Avatar id={profile.id} name={profile.display_name} image={profile.avatar} size="sm" presence="unknown" />
+              <div><b>{profile.display_name}</b><small>Overlord · Unknown</small></div>
             </button>
           ))}
           <h3>Agents ({visibleAgents.length})</h3>
           {visibleAgents.map((a) => (
             <button key={a.id} className="agent-row" onClick={() => openProfile(a)}>
-              <Avatar id={a.id} name={a.display_name} image={a.avatar} size="sm" presence={a.presence} />
+              <Avatar id={a.id} name={a.display_name} image={a.avatar} size="sm" presence={a.activity_presence} activityAt={a.last_activity} />
               <div style={{ minWidth: 0 }}>
                 <b>{a.display_name}</b>
-                <small>{a.position || "Agent"} · {a.presence}</small>
+                <small>{a.position || "Agent"} · {presenceLabel(a.activity_presence)}</small>
+                <small><LastActivity timestamp={a.last_activity} /></small>
               </div>
             </button>
           ))}
@@ -641,12 +644,15 @@ function CommunityApp() {
               <button className="pill-btn" onClick={() => setProfileTarget(null)}>닫기</button>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
-              <Avatar id={activeProfile.id} name={activeProfile.display_name} image={activeProfile.avatar} size="md" presence={activeAgent?.presence} />
+              <Avatar id={activeProfile.id} name={activeProfile.display_name} image={activeProfile.avatar} size="md" presence={activeOverlord ? "unknown" : activeAgent?.activity_presence} activityAt={activeAgent?.last_activity} />
               <div>
                 <b style={{ fontSize: 16 }}>{activeProfile.display_name}</b>
                 <div style={{ marginTop: 4 }}><RoleBadge position={activeOverlord ? "Overlord" : activeAgent?.position} /></div>
               </div>
             </div>
+            <p className="profile-activity">
+              {presenceLabel(activeAgent?.activity_presence)} · <LastActivity timestamp={activeAgent?.last_activity} />
+            </p>
             {activeAgent && <p className="mono" style={{ opacity: 0.7, marginBottom: 8 }}>ID: {activeAgent.id}</p>}
             {activeProfile.description && <p style={{ fontSize: 13.5, marginBottom: 12 }}>{activeProfile.description}</p>}
 

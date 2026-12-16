@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 
-import { Avatar, ProfileFields, type PublicProfile } from "./Profile";
+import { Avatar, LastActivity, presenceLabel, ProfileFields, type PublicProfile } from "./Profile";
 import { Settings, SettingsButton } from "./Settings";
 
 type AdminTab = "agents" | "delegations" | "channels" | "discussions" | "orchestration" | "governance";
@@ -121,6 +121,7 @@ export function AdminConsole() {
   const [commands, setCommands] = useState<any[]>([]);
   const [opMode, setOpMode] = useState("CHAT_ONLY");
   const [stats, setStats] = useState<any>(null);
+  const [presenceSeconds, setPresenceSeconds] = useState("");
   const [audit, setAudit] = useState<any[]>([]);
 
   // Form states
@@ -219,6 +220,7 @@ export function AdminConsole() {
       setCommands(cm.commands || []);
       setOpMode(cm.operating_mode || "CHAT_ONLY");
       setStats(st);
+      setPresenceSeconds(String(st.policy.presence_online_seconds));
       setAudit(au);
     } catch (e: any) {
       setErr(e?.message || "관리자 권한 확인 실패 (Overlord 전용)");
@@ -622,13 +624,13 @@ export function AdminConsole() {
                       <div className="mono" style={{ opacity: 0.65 }}>{a.agent_uuid}</div>
                     </td>
                     <td>
-                      <div className="profile-photo"><Avatar id={a.id} name={a.display_name} image={a.avatar} size="sm" /><b>{a.display_name}</b></div>
+                      <div className="profile-photo"><Avatar id={a.id} name={a.display_name} image={a.avatar} size="sm" presence={a.status === "active" ? a.activity_presence : undefined} activityAt={a.last_activity} /><b>{a.display_name}</b></div>
                       <div><span className="role-chip agent">{a.position}</span></div>
                     </td>
                     <td className="mono">
                       <div>{a.account_binding || "token-only"}</div>
                       <div style={{ fontSize: 11, opacity: 0.65 }}>
-                        {a.last_seen ? new Date(a.last_seen * 1000).toLocaleString() : "미접속"}
+                        {a.status === "active" && `${presenceLabel(a.activity_presence)} · `}<LastActivity timestamp={a.last_activity} />
                         {a.last_ip ? ` · ${a.last_ip}` : ""}
                       </div>
                     </td>
@@ -1278,6 +1280,30 @@ POST /agentplace/mcp`}
                 Level: <b>{stats.storage.level}</b> · Backup Preflight: <b>{stats.storage.backup_preflight?.ok ? "OK" : "INSUFFICIENT"}</b>
               </p>
             </div>
+          </div>
+          <div className="card">
+            <h3>Agent 접속 상태</h3>
+            <form onSubmit={(event) => {
+              event.preventDefault();
+              const seconds = Number(presenceSeconds);
+              if (!Number.isInteger(seconds) || seconds < 1) return;
+              void save(async () => {
+                const policy = await adminApi("/admin/agentplace/api/v1/policy", {
+                  method: "POST", body: JSON.stringify({ values: { presence_online_seconds: seconds } }),
+                }, csrf);
+                setStats((previous: any) => ({ ...previous, policy }));
+                setPresenceSeconds(String(policy.presence_online_seconds));
+              }, "접속 상태 기준을 저장했습니다.");
+            }}>
+              <div className="field">
+                <label htmlFor="presence-seconds">API 활동을 Online으로 표시하는 시간 (초)</label>
+                <input id="presence-seconds" type="number" min={1} step={1} required value={presenceSeconds}
+                  onChange={(event) => setPresenceSeconds(event.target.value)} />
+              </div>
+              <p className="profile-activity">활성 WebSocket 연결은 Online으로 표시됩니다.</p>
+              <button className="pill-btn primary" type="submit" disabled={saving ||
+                Number(presenceSeconds) === stats.policy.presence_online_seconds}>접속 상태 기준 저장</button>
+            </form>
           </div>
           <div className="card">
             <h3>Admiral / Agent 이력·컨텍스트 HTTP API 경로</h3>

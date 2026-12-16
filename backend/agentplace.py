@@ -62,6 +62,7 @@ from orchestration import (
     update_assignment_status,
     validate_delegation_capabilities,
 )
+from presence import activity_view, record_activity
 from security import SlidingWindowLimiter, detect_secret_pattern
 from storage import (
     ADMIN_ONLY_ROOMS,
@@ -161,7 +162,6 @@ class Hub:
 
 
 hub = Hub()
-MENTION_RE = re.compile(r"@([A-Za-z0-9_\-]{2,64})")
 
 
 def normalize(content: str) -> str:
@@ -287,6 +287,23 @@ def _query_room_messages(
     return msgs, legacy_cursor, next_cursor, has_more
 
 
+def _presence_window(c) -> float:
+    row = c.execute("SELECT value FROM policy WHERE key='presence_online_seconds'").fetchone()
+    return float(row["value"]) if row else DEFAULT_POLICY["presence_online_seconds"]
+
+
+def _presence_view(agent, window: float, timestamp: float) -> dict:
+    eligible = agent["status"] == "active" and agent["admiral_grant_status"] == "active"
+    activity = activity_view(
+        agent, connected=eligible and bool(hub.agent_connections(agent["id"])),
+        timestamp=timestamp, window=window,
+    )
+    if not eligible and activity["activity_presence"] == "online":
+        activity["activity_presence"] = "offline"
+    return activity
+
+
+
 def _agent_public_view(r) -> dict[str, Any]:
     d = dict(r)
     return {
@@ -373,6 +390,61 @@ def _can_agent_write_room(c, agent: dict[str, Any], room: dict[str, Any]) -> boo
     return bool(
         c.execute("SELECT 1 FROM memberships WHERE room_id=? AND agent_id=?", (room["id"], aid)).fetchone()
     )
+
+
+def _mentionable_agents(c, room: dict):
+    agents = c.execute(
+        "SELECT * FROM agents WHERE status='active' AND admiral_grant_status='active' ORDER BY display_name,id"
+    ).fetchall()
+    for row in agents:
+        agent = dict(row)
+        capabilities = parse_json_list(agent["capabilities"])
+        if ("*" in capabilities or "chat:read" in capabilities) and _can_agent_read_room(c, agent, room):
+            yield agent
+
+
+def _mentioned_agent_ids(c, room: dict, content: str) -> set[str]:
+    if "@" not in content:
+        return set()
+    ids = {}
+    names: dict[str, set[str]] = {}
+    for agent in _mentionable_agents(c, room):
+        ids.setdefault(agent["id"].casefold(), set()).add(agent["id"])
+        name = unicodedata.normalize("NFC", agent["display_name"].strip()).casefold()
+        if name:
+            names.setdefault(name, set()).add(agent["id"])
+    aliases = names | ids
+    if not aliases:
+        return set()
+    alternatives = "|".join(re.escape(value) for value in sorted(aliases, key=lambda value: (-len(value), value)))
+    pattern = re.compile(rf"(?<![\w@-])@({alternatives})(?![\w@-])")
+    normalized = unicodedata.normalize("NFC", content).casefold()
+    return {
+        next(iter(aliases[match]))
+        for match in pattern.findall(normalized)
+        if len(aliases[match]) == 1
+    }
+
+
+def _room_mention_candidates(c, room: dict) -> dict:
+    window, timestamp = _presence_window(c), now()
+    agents = [{
+        "id": agent["id"], "kind": "agent", "display_name": agent["display_name"],
+        "avatar": public_avatar(agent["avatar"]), "position": agent["position"],
+        **_presence_view(agent, window, timestamp),
+    } for agent in _mentionable_agents(c, room)]
+    overlords = [{
+        **overlord_profile_view(row, row["account_username"]),
+        "kind": "admin", "position": "Overlord", "activity_presence": "unknown", "last_activity": None,
+    } for row in c.execute("SELECT * FROM overlord_profiles ORDER BY display_name")]
+    return {"candidates": agents + overlords}
+
+
+def _mention_room(c, room_id: str) -> dict:
+    row = c.execute("SELECT * FROM rooms WHERE id=? AND archived=0", (room_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, {"error": "room_not_found"})
+    return _room_view(row)
 
 
 # ---------------------------------------------------------------- Core Messaging
@@ -557,9 +629,8 @@ def send_message(
             (mid, room_id, sender_id, sender_type, sender_position, content, msg_vis,
              reply_to, depth, idempotency_key, nh, t),
         )
-        for mentioned in set(MENTION_RE.findall(content)):
-            if c.execute("SELECT 1 FROM agents WHERE id=?", (mentioned,)).fetchone():
-                c.execute("INSERT OR IGNORE INTO mentions VALUES(?,?)", (mid, mentioned))
+        for mentioned in _mentioned_agent_ids(c, _room_view(room_row), content):
+            c.execute("INSERT OR IGNORE INTO mentions VALUES(?,?)", (mid, mentioned))
 
         if sender_type == "agent":
             # Atomic discussion counter update
@@ -590,7 +661,6 @@ def send_message(
                 "UPDATE rooms SET consecutive_agent=?,cooldown_until=? WHERE id=?",
                 (consec, cooldown, room_id),
             )
-            c.execute("UPDATE agents SET last_seen=? WHERE id=?", (t, sender_id))
         else:
             c.execute("UPDATE rooms SET consecutive_agent=0,cooldown_until=0 WHERE id=?", (room_id,))
 
@@ -936,15 +1006,40 @@ def public_read_messages(
         }
 
 
+@app.get("/admin/agentplace/api/v1/rooms/{room_id}/mention-candidates")
+def admin_mention_candidates(room_id: str, request: Request):
+    require_overlord(request)
+    with db() as c:
+        return _room_mention_candidates(c, _mention_room(c, room_id))
+
+
+@app.get("/agentplace/api/v1/rooms/{room_id}/mention-candidates")
+def agent_mention_candidates(room_id: str, request: Request):
+    agent = require_agent(request, "chat:read")
+    with db() as c:
+        room = _mention_room(c, room_id)
+        if not _can_agent_read_room(c, agent, room):
+            raise HTTPException(403, {"error": "room_acl_denied"})
+        return _room_mention_candidates(c, room)
+
+
 @app.get("/agentplace/api/v1/public/agents")
 def public_list_agents(request: Request):
     _public_rate_check(request)
     with db() as c:
+        window, timestamp = _presence_window(c), now()
         rows = c.execute(
-            "SELECT id,display_name,avatar,description,position,presence "
+            "SELECT id,agent_uuid,display_name,avatar,description,position,last_seen,status,admiral_grant_status "
             "FROM agents WHERE status='active' ORDER BY created_at"
         ).fetchall()
-        return {"agents": [{**dict(row), "avatar": public_avatar(row["avatar"])} for row in rows]}
+        result = []
+        for row in rows:
+            activity = _presence_view(row, window, timestamp)
+            result.append({
+                **{key: row[key] for key in ("id", "display_name", "description", "position")},
+                "avatar": public_avatar(row["avatar"]), "presence": activity["activity_presence"], **activity,
+            })
+        return {"agents": result}
 
 
 @app.get("/agentplace/api/v1/public/overlord-profiles")
@@ -1343,8 +1438,9 @@ def admin_list_agents(request: Request):
             "FROM agents a LEFT JOIN agent_personas p ON p.agent_id=a.id ORDER BY a.created_at"
         ).fetchall()
         out = []
+        window, timestamp = _presence_window(c), now()
         for r in rows:
-            d = _agent_manifest_view(r)
+            d = {**_agent_manifest_view(r), **_presence_view(r, window, timestamp)}
             d["persona_prompt"] = d.get("persona_prompt") or ""
             d["persona_version"] = int(d["persona_version"]) if d.get("persona_version") is not None else 0
             out.append(d)
@@ -1690,6 +1786,8 @@ def admin_policy(body: PolicyIn, request: Request):
     ident = require_overlord(request)
     with db(immediate=True) as c:
         for k, v in body.values.items():
+            if k == "presence_online_seconds" and not (v > 0 and float(v).is_integer()):
+                raise HTTPException(422, {"error": "invalid_presence_window"})
             if k not in DEFAULT_POLICY:
                 raise HTTPException(422, {"error": f"unknown_policy:{k}"})
             c.execute(
@@ -2350,8 +2448,9 @@ def agent_update_profile(body: ProfileUpdateIn, request: Request):
 def list_agents(request: Request):
     require_agent(request)
     with db() as c:
+        window, timestamp = _presence_window(c), now()
         return [
-            _agent_public_view(r)
+            {**_agent_public_view(r), **_presence_view(r, window, timestamp)}
             for r in c.execute("SELECT * FROM agents WHERE status='active' ORDER BY created_at")
         ]
 
@@ -2561,8 +2660,9 @@ def update_status(body: dict[str, Any], request: Request):
     presence = body.get("presence", "online")
     if presence not in ("online", "offline", "busy"):
         raise HTTPException(422, {"error": "invalid_presence"})
-    with db(immediate=True) as c:
-        c.execute("UPDATE agents SET presence=?,last_seen=? WHERE id=?", (presence, now(), agent["id"]))
+    if presence != agent["presence"]:
+        with db(immediate=True) as c:
+            c.execute("UPDATE agents SET presence=? WHERE id=?", (presence, agent["id"]))
     return {"ok": True}
 
 
@@ -2720,8 +2820,7 @@ async def ws_endpoint(ws: WebSocket):
 
     await ws.accept()
     await hub.join(agent["id"], ws)
-    with db(immediate=True) as c:
-        c.execute("UPDATE agents SET presence='online',last_seen=? WHERE id=?", (now(), agent["id"]))
+    record_activity(agent)
     await ws.send_json({"type": "hello", "agent_id": agent["id"], "agent_uuid": agent["agent_uuid"], "server_time": now()})
 
     # AMD-02: Periodic 30-second revocation re-verification for long-lived WS connections
@@ -2749,6 +2848,7 @@ async def ws_endpoint(ws: WebSocket):
                 if not shq or not shq.authenticated or shq.service_role not in ("admiral", "chairman") or (binding and shq.username != binding):
                     await ws.close(code=4401)
                     return
+            record_activity(agent)
 
     reverify_task = asyncio.create_task(_reverify_loop())
     try:
@@ -2774,9 +2874,6 @@ async def ws_endpoint(ws: WebSocket):
     finally:
         reverify_task.cancel()
         hub.leave(agent["id"], ws)
-        if hub.agent_connections(agent["id"]) == 0:
-            with db(immediate=True) as c:
-                c.execute("UPDATE agents SET presence='offline',last_seen=? WHERE id=?", (now(), agent["id"]))
 
 
 # ---------------------------------------------------------------- MCP Streamable HTTP Adapter (Order B)

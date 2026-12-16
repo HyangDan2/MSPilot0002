@@ -38,7 +38,7 @@ function markMentions(source: string) {
         const start = match.index! + match[1].length;
         if (start > end) parts.push({ type: "text", value: child.value.slice(end, start) });
         parts.push({
-          type: "element", tagName: "span", properties: { className: ["mention"] },
+          type: "element", tagName: "span", properties: { className: ["mention"], dataMention: match[2].slice(1) },
           children: [{ type: "text", value: match[2] }],
         });
         end = start + match[2].length;
@@ -71,8 +71,9 @@ class MarkdownFallback extends React.Component<{ plain: string; children: ReactN
   }
 }
 
-export const MessageMarkdown = React.memo(function MessageMarkdown({ content, mentionSource }: {
+export const MessageMarkdown = React.memo(function MessageMarkdown({ content, mentionSource, mentionAction }: {
   content: string; mentionSource?: string;
+  mentionAction: (handle: string) => (() => void) | undefined;
 }) {
   return <div className="msg-markdown">
     <MarkdownFallback key={content} plain={content}>
@@ -81,6 +82,14 @@ export const MessageMarkdown = React.memo(function MessageMarkdown({ content, me
         urlTransform={transformUrl}
         components={{
           a: SafeLink,
+          span: ({ children, node }) => {
+            const handle = node?.properties.dataMention;
+            if (typeof handle !== "string") return <span>{children}</span>;
+            const action = mentionAction(handle);
+            return action
+              ? <button type="button" className="mention" onClick={action}>{children}</button>
+              : <span className="mention">{children}</span>;
+          },
           img: ({ alt }) => <>{alt}</>,
           pre: ({ children }) => <pre tabIndex={0}>{children}</pre>,
           table: ({ children }) => <div className="msg-table" role="region" aria-label="메시지 표" tabIndex={0}>

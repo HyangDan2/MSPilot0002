@@ -10,23 +10,36 @@ export type PublicProfile = {
   avatar?: string;
 };
 
-export function Avatar({ id, name, image, size = "md", presence, onClick }: {
-  id: string; name: string; image?: string; size?: "sm" | "md"; presence?: string; onClick?: () => void;
+export function presenceLabel(presence?: string) {
+  if (presence === "online") return "Online";
+  if (presence === "offline") return "Offline";
+  return "Unknown";
+}
+
+export function LastActivity({ timestamp }: { timestamp?: number | null }) {
+  if (!timestamp) return <span>마지막 활동 기록 없음</span>;
+  const date = new Date(timestamp * 1000);
+  return <span>마지막 활동 <time dateTime={date.toISOString()}>{date.toLocaleString()}</time></span>;
+}
+
+export function Avatar({ id, name, image, size = "md", presence, activityAt, onClick }: {
+  id: string; name: string; image?: string; size?: "sm" | "md"; presence?: string; activityAt?: number | null; onClick?: () => void;
 }) {
   const src = avatarSource(image);
   const [failed, setFailed] = useState<string>();
   const colors = ["#6246a6", "#8c3b60", "#226180", "#226657", "#6d4d23"];
   const hue = Array.from(id).reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 0);
   const style = { backgroundColor: id === "admin" ? "#7c2d12" : colors[hue % colors.length] };
+  const status = presence ? `${presenceLabel(presence)} · ${activityAt ? new Date(activityAt * 1000).toLocaleString() : "마지막 활동 기록 없음"}` : undefined;
   const content = <>
     {src && failed !== src
       ? <img src={src} alt="" onError={() => setFailed(src)} draggable={false} />
       : Array.from(name || id)[0]?.toUpperCase()}
-    {presence && <i className={`dot ${presence}`} />}
+    {presence && <i className={`dot ${presence}`} title={status} aria-hidden="true" />}
   </>;
   return onClick
-    ? <button type="button" className={`avatar ${size}`} style={style} onClick={onClick} aria-label={`${name} 프로필`}>{content}</button>
-    : <span className={`avatar ${size}`} style={style}>{content}</span>;
+    ? <button type="button" className={`avatar ${size}`} style={style} title={status} onClick={onClick} aria-label={`${name} 프로필`}>{content}</button>
+    : <span className={`avatar ${size}`} style={style} title={status}>{content}</span>;
 }
 
 export function ProfileFields({ profile, change, id, avatar, commitImage, busy, cropBusy }: {

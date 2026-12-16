@@ -35,6 +35,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "operating_mode": 0,  # 0 = CHAT_ONLY (dormant orchestration), 1 = ORCHESTRATION_ACTIVE
     "public_poll_rate_per_minute": 60,
     "public_global_rate_per_minute": 600,
+    "presence_online_seconds": 600,
     "ws_max_per_agent": 3,
     "ws_max_global": 100,
     "storage_quota_bytes": DEFAULT_STORAGE_QUOTA_BYTES,

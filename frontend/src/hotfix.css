@@ -134,3 +134,29 @@ button:disabled { opacity: .6; cursor: default; }
 .msg-table table { min-width: 100%; width: max-content; border-collapse: collapse; }
 .msg-table th, .msg-table td { border: 1px solid var(--border); min-width: 7rem; max-width: 24rem; padding: 0.25em 0.55em; }
 .msg-table th { background: var(--surface-2); }
+
+.mention-composer { flex: 1; min-width: 0; position: relative; }
+.mention-composer input { width: 100%; }
+.mention-popover {
+  position: absolute;
+  z-index: 5;
+  inset-inline: -6px;
+  bottom: calc(100% + 12px);
+  min-width: min(230px, 100%);
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 8px 20px #0003;
+}
+.mention-popover ul { list-style: none; max-height: 260px; max-height: min(38dvh, 260px); overflow-y: auto; overscroll-behavior: contain; }
+.mention-popover li { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 9px; cursor: pointer; }
+.mention-popover li[aria-selected="true"] { background: var(--active-bg); color: var(--active-fg); }
+.mention-popover li:first-child { border-radius: 11px 11px 0 0; }
+.mention-popover li:last-child { border-radius: 0 0 11px 11px; }
+.mention-popover li div { min-width: 0; overflow-wrap: anywhere; }
+.mention-popover b, .mention-popover small { display: block; }
+.mention-popover small, .profile-activity { font-size: 12px; line-height: 1.4; }
+.mention-popover p, .profile-activity { padding: 4px 6px; }
+button.mention { cursor: pointer; }
+button.mention:hover { text-decoration: underline; }
+.dot.unknown { background: transparent; outline: 1px dashed currentColor; outline-offset: -2px; }

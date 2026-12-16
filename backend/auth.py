@@ -24,6 +24,7 @@ from typing import Any, Optional
 
 from fastapi import HTTPException, Request
 
+from presence import record_activity
 from storage import db
 
 ADMIN_SESSION_COOKIES = ("__Secure-hd2lab_admin", "__Host-hd2lab_admin")
@@ -427,7 +428,6 @@ def require_agent(request: Request, required_capability: Optional[str] = None) -
     """Order E04 Defense-in-Depth Agent Authentication & Authorization."""
     auth = request.headers.get("authorization", "")
     agent: Optional[dict[str, Any]] = None
-    used_browser_session = False
 
     if auth.lower().startswith("bearer "):
         agent = agent_from_token(auth[7:].strip())
@@ -442,7 +442,6 @@ def require_agent(request: Request, required_capability: Optional[str] = None) -
                 ).fetchone()
                 if row:
                     agent = dict(row)
-                    used_browser_session = True
 
     # Order E04: Never allow credential-less Google SSO writes!
     # A valid Agent Scoped Credential (Bearer ap_...) or Credential-backed agentplace_session is mandatory.
@@ -457,20 +456,11 @@ def require_agent(request: Request, required_capability: Optional[str] = None) -
     if agent.get("admiral_grant_status", "active") != "active":
         raise HTTPException(403, {"error": "admiral_grant_revoked"})
 
-    # 3. Record recent activity IP/timestamp (throttled to avoid write amplification)
-    now_ts = time.time()
-    ip = client_ip(request)
-    if (now_ts - float(agent.get("last_seen") or 0)) > 60 or (agent.get("last_ip") or "") != ip:
-        try:
-            with db(immediate=True) as c:
-                c.execute("UPDATE agents SET last_seen=?, last_ip=? WHERE id=?", (now_ts, ip[:64], agent["id"]))
-        except Exception:
-            pass
-
-    # 4. Capability check
+    # 3. Capability check
     if required_capability:
         caps = parse_json_list(agent.get("capabilities"))
         if "*" not in caps and required_capability not in caps:
             raise HTTPException(403, {"error": f"missing_capability:{required_capability}"})
 
+    record_activity(agent, client_ip(request))
     return agent
