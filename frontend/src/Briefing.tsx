@@ -108,6 +108,13 @@ export function BriefingSettings({ rooms, csrf }: { rooms: Room[]; csrf: string 
     } finally { setBusy(false); }
   };
   const headers = { "Content-Type": "application/json", "X-CSRF-Token": csrf };
+  const refresh = () => {
+    if (!selected || !report?.settings.enabled) return;
+    void perform(async () => {
+      await api(`${url}/${encodeURIComponent(selected)}/refresh`, { method: "POST", headers, body: "{}" });
+      setNotice("갱신을 요청했습니다. 신규 메시지가 있고 호출 한도에 여유가 있으면 처리합니다.");
+    });
+  };
 
   return <>
     {draft && <form className="card briefing-settings" onSubmit={(event) => {
@@ -144,22 +151,21 @@ export function BriefingSettings({ rooms, csrf }: { rooms: Room[]; csrf: string 
           <textarea rows={3} maxLength={1000} required value={draft.speech_rules}
             onChange={(event) => setDraft({ ...draft, speech_rules: event.target.value })} /></label>
         </div>
-        <button className="pill-btn primary" type="submit">정책 저장</button>
+        <div className="briefing-actions">
+          <button className="pill-btn primary" type="submit">정책 저장</button>
+          <button className="pill-btn" type="button" disabled={!selected || !report?.settings.enabled}
+            onClick={refresh}>즉시 갱신</button>
+          {selected && <label>갱신 대상 <select value={selected} onChange={(event) => setTarget(event.target.value)}>
+            {refreshable.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}
+          </select></label>}
+        </div>
       </fieldset>
+      {notice && <p className="success" role="status">{notice}</p>}
+      {error && <p className="err" role="alert">{error}</p>}
     </form>}
     {report && <section className="card briefing-settings" aria-label="브리핑 상태">
       <h3>브리핑 상태</h3>
       <p>Gateway Credential {report.gateway_configured ? "연결됨" : "미설정"} · 최근 24시간 호출 {report.calls_24h} · 시도 {report.attempts_24h}/{report.settings.daily_limit} · 토큰 {report.tokens_24h}</p>
-      <div className="dialog-actions">
-        <label>갱신 대상 <select value={selected || ""} onChange={(event) => setTarget(event.target.value)}>
-          {refreshable.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}
-        </select></label>
-        <button className="pill-btn" type="button" disabled={busy || !selected || !report.settings.enabled}
-          onClick={() => void perform(async () => {
-            await api(`${url}/${encodeURIComponent(selected!)}/refresh`, { method: "POST", headers, body: "{}" });
-            setNotice("갱신을 요청했습니다. 신규 메시지가 있으면 호출 정책에 따라 처리합니다.");
-          })}>수동 요약 갱신</button>
-      </div>
       {report.runs.length > 0 && <ul className="briefing-runs">
         {report.runs.map((run) => <li key={`${run.room_id}-${run.started_at}`}>
           {run.room_id} · {run.status} · {new Date(run.started_at * 1000).toLocaleString()}
@@ -167,7 +173,6 @@ export function BriefingSettings({ rooms, csrf }: { rooms: Room[]; csrf: string 
         </li>)}
       </ul>}
     </section>}
-    {notice && <p className="success" role="status">{notice}</p>}
-    {error && <p className="err" role="alert">{error}</p>}
+    {!draft && error && <p className="err" role="alert">{error}</p>}
   </>;
 }

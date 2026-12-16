@@ -227,6 +227,7 @@ button.mention:hover { text-decoration: underline; }
 .chat-briefing-dialog dt { font-size: 11.5px; font-weight: 750; }
 .chat-briefing-dialog dd { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .briefing-settings fieldset { border: 0; min-width: 0; }
+.briefing-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .briefing-channel-list { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-block: 8px; }
 .briefing-check { display: inline-flex; align-items: center; gap: 5px; padding: 3px; }
 .briefing-runs { padding-inline-start: 1.35em; overflow-wrap: anywhere; }
