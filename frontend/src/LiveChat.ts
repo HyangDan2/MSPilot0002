@@ -63,6 +63,7 @@ export function useLiveChat(room: string, mode: ChatMode, identity: string, pane
   const cache = useRef<MessageWindow>(emptyWindow());
   const initialized = useRef(false);
   const follow = useRef(true);
+  const list = useRef<HTMLDivElement | null>(null);
   const scrollTop = useRef(0);
   const anchor = useRef<{ id: string; offset: number }>();
   const newest = useRef<MessageKey>();
@@ -344,6 +345,21 @@ export function useLiveChat(room: string, mode: ChatMode, identity: string, pane
     scrollTop.current = element.scrollTop;
   }, [data.messages, data.newer, scope, pane]);
 
+  useLayoutEffect(() => {
+    const element = container.current;
+    const content = list.current;
+    if (!element || !content || pane !== "chat") return;
+    const observer = new ResizeObserver(() => {
+      if (follow.current && !cache.current.newer && element.clientHeight) {
+        element.scrollTop = element.scrollHeight;
+        scrollTop.current = element.scrollTop;
+      }
+    });
+    observer.observe(element);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [pane]);
+
   const jump = () => {
     if (cache.current.newer) {
       load.current?.("latest");
@@ -371,6 +387,6 @@ export function useLiveChat(room: string, mode: ChatMode, identity: string, pane
     if (top > previous && distance <= HISTORY_EDGE) load.current?.("newer", true);
   };
 
-  return { ...data, scope, append, container, jump, onScroll,
+  return { ...data, scope, append, container, list, jump, onScroll,
     loadOlder: () => load.current?.("older"), loadNewer: () => load.current?.("newer") };
 }

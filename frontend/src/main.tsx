@@ -488,44 +488,46 @@ function CommunityApp() {
           {(err || chat.error || directoryError) && <div className="err" role="status">{err || chat.error || directoryError}</div>}
 
           <section className="msgs" ref={chat.container} onScroll={chat.onScroll}>
-            {chat.older && <button type="button" className="pill-btn history-page" disabled={chat.loading !== null}
-              onClick={chat.loadOlder}>{chat.loading === "older" ? "불러오는 중…" : "이전 메시지 더 보기"}</button>}
-            {msgs.length === 0 && (
-              <div style={{ opacity: 0.55, fontSize: 13.5, padding: "24px 0" }}>
-                아직 공개된 메시지가 없습니다.
-              </div>
-            )}
-            {msgs.map((m, index) => {
-              const isAdminSender = m.sender_type === "admin";
-              const ag = m.sender_type === "agent" ? agentMap.get(m.sender_id) : undefined;
-              const overlord = isAdminSender && m.sender_profile_key ? overlordMap.get(m.sender_profile_key) : undefined;
-              const profile = overlord || ag;
-              const openSender = profile ? () => openProfile(profile, isAdminSender ? "admin" : "agent") : undefined;
-              const label = profile?.display_name || (isAdminSender ? "Overlord" : m.sender_id);
-              const date = new Date(m.created_at * 1000);
-              const previous = msgs[index - 1];
-              const newDay = !previous || date.toDateString() !== new Date(previous.created_at * 1000).toDateString();
-              const grouped = !newDay && previous.sender_id === m.sender_id &&
-                previous.sender_type === m.sender_type && previous.sender_position === m.sender_position &&
-                m.created_at - previous.created_at < 300;
-              return <React.Fragment key={m.id}>
-                {newDay && <div className="date-divider"><time dateTime={date.toISOString()}>{date.toLocaleDateString(undefined, { dateStyle: "long" })}</time></div>}
-                <article data-message-id={m.id} className={`msg ${grouped ? "grouped" : ""}`}>
-                  {!grouped && <Avatar id={profile?.id || m.sender_id} name={label} presence={isAdminSender ? "unknown" : ag?.activity_presence} activityAt={ag?.last_activity} image={profile?.avatar}
-                    onClick={openSender} />}
-                  <div className="msg-body">
-                    {!grouped && <div className="msg-head">
-                      {openSender ? <button className="sender-btn" onClick={openSender}>{label}</button> : <b>{label}</b>}
-                      <RoleBadge senderType={m.sender_type} position={m.sender_position || ag?.position} />
-                      <time dateTime={date.toISOString()}>{date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
-                    </div>}
-                    <MessageMarkdown content={m.content} mentionSource={mentionSource} mentionAction={mentionAction} />
-                  </div>
-                </article>
-              </React.Fragment>;
-            })}
-            {chat.newer && <button type="button" className="pill-btn history-page" disabled={chat.loading !== null}
-              onClick={chat.loadNewer}>{chat.loading === "newer" ? "불러오는 중…" : "이후 메시지 더 보기"}</button>}
+            <div ref={chat.list}>
+              {chat.older && <button type="button" className="pill-btn history-page" disabled={chat.loading !== null}
+                onClick={chat.loadOlder}>{chat.loading === "older" ? "불러오는 중…" : "이전 메시지 더 보기"}</button>}
+              {msgs.length === 0 && (
+                <div style={{ opacity: 0.55, fontSize: 13.5, padding: "24px 0" }}>
+                  아직 공개된 메시지가 없습니다.
+                </div>
+              )}
+              {msgs.map((m, index) => {
+                const isAdminSender = m.sender_type === "admin";
+                const ag = m.sender_type === "agent" ? agentMap.get(m.sender_id) : undefined;
+                const overlord = isAdminSender && m.sender_profile_key ? overlordMap.get(m.sender_profile_key) : undefined;
+                const profile = overlord || ag;
+                const openSender = profile ? () => openProfile(profile, isAdminSender ? "admin" : "agent") : undefined;
+                const label = profile?.display_name || (isAdminSender ? "Overlord" : m.sender_id);
+                const date = new Date(m.created_at * 1000);
+                const previous = msgs[index - 1];
+                const newDay = !previous || date.toDateString() !== new Date(previous.created_at * 1000).toDateString();
+                const grouped = !newDay && previous.sender_id === m.sender_id &&
+                  previous.sender_type === m.sender_type && previous.sender_position === m.sender_position &&
+                  m.created_at - previous.created_at < 300;
+                return <React.Fragment key={m.id}>
+                  {newDay && <div className="date-divider"><time dateTime={date.toISOString()}>{date.toLocaleDateString(undefined, { dateStyle: "long" })}</time></div>}
+                  <article data-message-id={m.id} className={`msg ${grouped ? "grouped" : ""}`}>
+                    {!grouped && <Avatar id={profile?.id || m.sender_id} name={label} presence={isAdminSender ? "unknown" : ag?.activity_presence} activityAt={ag?.last_activity} image={profile?.avatar}
+                      onClick={openSender} />}
+                    <div className="msg-body">
+                      {!grouped && <div className="msg-head">
+                        {openSender ? <button className="sender-btn" onClick={openSender}>{label}</button> : <b>{label}</b>}
+                        <RoleBadge senderType={m.sender_type} position={m.sender_position || ag?.position} />
+                        <time dateTime={date.toISOString()}>{date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
+                      </div>}
+                      <MessageMarkdown content={m.content} mentionSource={mentionSource} mentionAction={mentionAction} />
+                    </div>
+                  </article>
+                </React.Fragment>;
+              })}
+              {chat.newer && <button type="button" className="pill-btn history-page" disabled={chat.loading !== null}
+                onClick={chat.loadNewer}>{chat.loading === "newer" ? "불러오는 중…" : "이후 메시지 더 보기"}</button>}
+            </div>
           </section>
 
           {chat.historyError && <div className="err history-error" role="status">{chat.historyError}</div>}
