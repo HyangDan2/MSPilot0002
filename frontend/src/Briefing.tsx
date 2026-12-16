@@ -67,6 +67,10 @@ type Report = {
 };
 
 const url = "/admin/agentplace/api/v1/briefing";
+const briefingErrorLabels: Record<string, string> = {
+  gateway_output_limit: "모델이 출력 토큰을 소진해 요약을 완료하지 못했습니다.",
+  gateway_context_exceeded: "메시지가 모델의 입력 한도를 초과했습니다.",
+};
 const numericFields = [
   ["message_count", "요약 메시지 수", 1, 100],
   ["interval_seconds", "갱신 간격 (초)", 60, 86400],
@@ -169,7 +173,7 @@ export function BriefingSettings({ rooms, csrf }: { rooms: Room[]; csrf: string 
       {report.runs.length > 0 && <ul className="briefing-runs">
         {report.runs.map((run) => <li key={`${run.room_id}-${run.started_at}`}>
           {run.room_id} · {run.status} · {new Date(run.started_at * 1000).toLocaleString()}
-          {run.tokens > 0 && ` · ${run.tokens} 토큰`}{run.error && ` · ${run.error}`}
+          {run.tokens > 0 && ` · ${run.tokens} 토큰`}{run.error && ` · ${briefingErrorLabels[run.error] || run.error}`}
         </li>)}
       </ul>}
     </section>}

@@ -200,6 +200,13 @@ class Gateway:
     def read(conn):
         response = conn.getresponse()
         if response.status != 200:
+            if response.status == 422:
+                try:
+                    code = json.loads(response.read(4096)).get("code")
+                except (ValueError, AttributeError):
+                    code = None
+                if code in ("output_limit", "context_exceeded"):
+                    raise BriefingError(f"gateway_{code}")
             raise BriefingError(f"gateway_http_{response.status}")
         return json.loads(response.read(65_536))
 

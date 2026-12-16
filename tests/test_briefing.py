@@ -1,4 +1,7 @@
 import json
+from types import SimpleNamespace
+
+import pytest
 
 from test_avatars import api  # noqa: F401
 
@@ -204,3 +207,16 @@ def test_gateway_uses_internal_socket_contract_without_a_model_override(monkeypa
     assert payload["max_tokens"] == 4096
     assert "model" not in payload and "tools" not in payload
     assert json.loads(payload["messages"][1]["content"]) == ["공개 문장"]
+
+
+@pytest.mark.parametrize(("body", "expected"), [
+    (b'{"code":"output_limit","detail":"ignored"}', "gateway_output_limit"),
+    (b'{"code":"context_exceeded","detail":"ignored"}', "gateway_context_exceeded"),
+    (b'{"code":"provider_supplied_detail"}', "gateway_http_422"),
+    (b'{"detail":', "gateway_http_422"),
+])
+def test_gateway_records_only_known_422_codes(body, expected):
+    response = SimpleNamespace(status=422, read=lambda limit: body[:limit])
+    connection = SimpleNamespace(getresponse=lambda: response)
+    with pytest.raises(briefing.BriefingError, match=f"^{expected}$"):
+        briefing.Gateway.read(connection)
