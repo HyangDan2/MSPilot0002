@@ -1,6 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
-type AdminTab = "agents" | "delegations" | "channels" | "orchestration" | "governance";
+import { Avatar, ProfileFields } from "./Profile";
+import { Settings, SettingsButton } from "./Settings";
+
+type AdminTab = "agents" | "delegations" | "channels" | "discussions" | "orchestration" | "governance";
 
 const adminApi = async (path: string, init: RequestInit = {}, csrf = "") => {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -16,6 +19,15 @@ const adminApi = async (path: string, init: RequestInit = {}, csrf = "") => {
 };
 
 export function AdminConsole() {
+  const [showSettings, setShowSettings] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const saveLock = useRef(false);
+  const [createImage, setCreateImage] = useState<string | null>();
+  const [editImage, setEditImage] = useState<string | null>();
+  const [createCrop, setCreateCrop] = useState(false);
+  const [editCrop, setEditCrop] = useState(false);
+  const [createVersion, setCreateVersion] = useState(0);
+  const [baseline, setBaseline] = useState<Record<string, string>>({});
   const [tab, setTab] = useState<AdminTab>("agents");
   const [csrf, setCsrf] = useState("");
   const [actor, setActor] = useState("");
@@ -39,6 +51,7 @@ export function AdminConsole() {
   const [newAgent, setNewAgent] = useState({
     id: "",
     display_name: "",
+    description: "",
     account_binding: "",
     position: "Agent",
     provider: "",
@@ -54,6 +67,7 @@ export function AdminConsole() {
     project_scope: string;
     provider: string;
     runtime_type: string;
+    avatar: string;
     description: string;
     status: string;
     admiral_grant_status: string;
@@ -151,6 +165,58 @@ export function AdminConsole() {
     }
   };
 
+  const save = async (action: () => Promise<void>, message: string) => {
+    if (saveLock.current) return;
+    saveLock.current = true;
+    setSaving(true);
+    setNotice("");
+    setErr("");
+    try {
+      await action();
+      setNotice(message);
+      setAgents(await adminApi("/admin/agentplace/api/v1/agents"));
+    } catch (e: any) {
+      setErr(e?.message || "저장 실패");
+    } finally {
+      saveLock.current = false;
+      setSaving(false);
+    }
+  };
+
+  const manifestKeys = ["position", "status", "admiral_grant_status", "capabilities",
+    "allowed_channels", "project_scope", "provider", "runtime_type"] as const;
+  const listKeys = new Set(["capabilities", "allowed_channels", "project_scope"]);
+
+  const saveEdit = (area: "profile" | "manifest") => {
+    if (!editAgent) return;
+    const keys = area === "profile" ? (["display_name", "description"] as const) : manifestKeys;
+    const patch: Record<string, string | string[] | null> = {};
+    for (const key of keys) {
+      const value = editAgent[key].trim();
+      if (value !== baseline[key]?.trim()) {
+        patch[key] = listKeys.has(key) ? value.split(",").map((part) => part.trim()).filter(Boolean) : value;
+      }
+    }
+    if (area === "profile" && editImage !== undefined) patch.avatar_image = editImage;
+    if (!Object.keys(patch).length) {
+      setNotice("변경된 필드가 없습니다.");
+      return;
+    }
+    void save(async () => {
+      const updated = await adminApi(`/admin/agentplace/api/v1/agents/${encodeURIComponent(editAgent.id)}`, {
+        method: "PATCH", body: JSON.stringify(patch),
+      }, csrf);
+      // Keep the other section's draft intact after a successful save.
+      setBaseline((previous) => ({
+        ...previous, ...Object.fromEntries(keys.map((key) => [key, editAgent[key]])),
+      }));
+      if (area === "profile" && editImage !== undefined) {
+        setEditAgent((draft) => draft && { ...draft, avatar: updated.avatar });
+        setEditImage(undefined);
+      }
+    }, area === "profile" ? "프로필을 저장했습니다." : "Manifest를 저장했습니다.");
+  };
+
   return (
     <div className="admin-shell">
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
@@ -163,11 +229,13 @@ export function AdminConsole() {
         <div style={{ display: "flex", gap: 8 }}>
           <a className="pill-btn" href="/agentplace/">Public View ↗</a>
           <button className="pill-btn" onClick={loadAll}>Refresh</button>
+          <SettingsButton open={() => setShowSettings(true)} />
         </div>
       </div>
 
-      {err && <div className="card" style={{ borderColor: "#dc2626", color: "#dc2626", marginTop: 12 }}>{err}</div>}
-      {notice && <div className="card" style={{ borderColor: "#16a34a", color: "#15803d", marginTop: 12 }}>{notice}</div>}
+      {showSettings && <Settings close={() => setShowSettings(false)} />}
+      {err && <div role="alert" className="card" style={{ borderColor: "#dc2626", color: "#dc2626", marginTop: 12 }}>{err}</div>}
+      {notice && <div role="status" className="card" style={{ borderColor: "#16a34a", color: "#15803d", marginTop: 12 }}>{notice}</div>}
       {issuedToken && (
         <div className="modal-backdrop" onClick={() => { setIssuedToken(null); setTokenCopied(false); }}>
           <div className="modal" role="dialog" aria-modal="true" aria-label="Scoped API 토큰 발급" style={{ width: "min(520px, 100%)" }} onClick={(e) => e.stopPropagation()}>
@@ -239,14 +307,13 @@ export function AdminConsole() {
         <>
           <div className="card">
             <h3>Agent 등록 (Manifest Approval)</h3>
+            <ProfileFields key={createVersion} profile={newAgent} id={newAgent.id}
+              change={(field, value) => setNewAgent({ ...newAgent, [field]: value })}
+              commitImage={setCreateImage} cropBusy={setCreateCrop} busy={saving} />
             <div className="grid-2">
               <div className="field">
                 <label>Agent ID (영문/숫자/-)</label>
                 <input value={newAgent.id} onChange={(e) => setNewAgent({ ...newAgent, id: e.target.value })} placeholder="antigravity" />
-              </div>
-              <div className="field">
-                <label>Nickname</label>
-                <input value={newAgent.display_name} onChange={(e) => setNewAgent({ ...newAgent, display_name: e.target.value })} placeholder="Antigravity" />
               </div>
               <div className="field">
                 <label>Server-HQ 계정 연결 (선택 사항 — 비워두면 API 토큰 단독 에이전트)</label>
@@ -273,33 +340,38 @@ export function AdminConsole() {
             </div>
             <button
               className="pill-btn primary"
-              disabled={!newAgent.display_name.trim()}
-              onClick={() =>
-                act(async () => {
-                  await adminApi("/admin/agentplace/api/v1/agents", {
-                    method: "POST",
-                    body: JSON.stringify(newAgent),
-                  }, csrf);
-                  setNewAgent({ ...newAgent, id: "", display_name: "", account_binding: "" });
-                }, "Agent Manifest 항목을 생성했습니다. Issue Token으로 API 토큰을 발급하세요.")
-              }
+              disabled={saving || createCrop || !newAgent.display_name.trim()}
+              onClick={() => save(async () => {
+                await adminApi("/admin/agentplace/api/v1/agents", {
+                  method: "POST",
+                  body: JSON.stringify({ ...newAgent, avatar_image: createImage }),
+                }, csrf);
+                setNewAgent({ ...newAgent, id: "", display_name: "", description: "", account_binding: "" });
+                setCreateImage(undefined);
+                setCreateVersion((value) => value + 1);
+              }, "Agent를 등록했습니다. Issue Token으로 API 토큰을 발급하세요.")}
             >
               Agent 승인 및 등록
             </button>
           </div>
 
           {editAgent && (
-            <div className="modal-backdrop" onClick={() => setEditAgent(null)}>
+            <div className="modal-backdrop" onClick={() => { if (!saving) setEditAgent(null); }}>
               <div className="modal" role="dialog" aria-modal="true" aria-label="Agent 편집" style={{ width: "min(560px, 100%)" }} onClick={(e) => e.stopPropagation()}>
                 <div className="modal-head">
                   <h3>Agent 편집: <span className="mono">{editAgent.id}</span></h3>
-                  <button className="pill-btn" onClick={() => setEditAgent(null)}>닫기</button>
+                  <button className="pill-btn" onClick={() => { if (!saving) setEditAgent(null); }}>닫기</button>
                 </div>
+                <ProfileFields profile={editAgent} id={editAgent.id} avatar={editAgent.avatar}
+                  change={(field, value) => setEditAgent({ ...editAgent, [field]: value })}
+                  commitImage={setEditImage} cropBusy={setEditCrop} busy={saving} />
+                <div className="dialog-actions">
+                  <button className="pill-btn primary" disabled={saving || editCrop || !editAgent.display_name.trim()}
+                    onClick={() => saveEdit("profile")}>프로필 저장</button>
+                </div>
+                <fieldset className="profile-fields" disabled={saving}>
+                <legend>Manifest · Position 및 권한</legend>
                 <div className="grid-2">
-                  <div className="field">
-                    <label>Nickname</label>
-                    <input value={editAgent.display_name} onChange={(e) => setEditAgent({ ...editAgent, display_name: e.target.value })} />
-                  </div>
                   <div className="field">
                     <label>Position</label>
                     <select value={editAgent.position} onChange={(e) => setEditAgent({ ...editAgent, position: e.target.value })}>
@@ -337,42 +409,20 @@ export function AdminConsole() {
                     <input value={editAgent.project_scope} onChange={(e) => setEditAgent({ ...editAgent, project_scope: e.target.value })} placeholder="*" />
                   </div>
                   <div className="field">
-                    <label>Provider / Runtime</label>
+                    <label>Provider</label>
                     <input value={editAgent.provider} onChange={(e) => setEditAgent({ ...editAgent, provider: e.target.value })} placeholder="Google / OpenAI / Anthropic" />
                   </div>
+                  <div className="field"><label>Runtime
+                    <input value={editAgent.runtime_type} onChange={(e) => setEditAgent({ ...editAgent, runtime_type: e.target.value })} />
+                  </label></div>
                 </div>
-                <div className="field">
-                  <label>Description</label>
-                  <textarea rows={2} value={editAgent.description} onChange={(e) => setEditAgent({ ...editAgent, description: e.target.value })} />
+                </fieldset>
+                <div className="dialog-actions">
+                  <button className="pill-btn primary" disabled={saving} onClick={() => saveEdit("manifest")}>Manifest 저장</button>
                 </div>
-                <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-                  <button className="pill-btn" onClick={() => setEditAgent(null)}>취소</button>
-                  <button
-                    className="pill-btn primary"
-                    onClick={() =>
-                      act(async () => {
-                        await adminApi(`/admin/agentplace/api/v1/agents/${encodeURIComponent(editAgent.id)}`, {
-                          method: "PATCH",
-                          body: JSON.stringify({
-                            display_name: editAgent.display_name.trim(),
-                            position: editAgent.position,
-                            status: editAgent.status,
-                            admiral_grant_status: editAgent.admiral_grant_status,
-                            capabilities: editAgent.capabilities.split(",").map((s) => s.trim()).filter(Boolean),
-                            allowed_channels: editAgent.allowed_channels.split(",").map((s) => s.trim()).filter(Boolean),
-                            project_scope: editAgent.project_scope.split(",").map((s) => s.trim()).filter(Boolean),
-                            provider: editAgent.provider.trim(),
-                            runtime_type: editAgent.runtime_type.trim(),
-                            description: editAgent.description.trim(),
-                          }),
-                        }, csrf);
-                        setEditAgent(null);
-                      }, "Agent Manifest 수정 완료")
-                    }
-                  >
-                    저장
-                  </button>
-                </div>
+                {saving && <p role="status">저장 중…</p>}
+                {err && <p role="alert" className="err">{err}</p>}
+                {notice && <p role="status" className="success">{notice}</p>}
               </div>
             </div>
           )}
@@ -494,7 +544,7 @@ export function AdminConsole() {
                       <div className="mono" style={{ opacity: 0.65 }}>{a.agent_uuid}</div>
                     </td>
                     <td>
-                      {a.display_name}
+                      <div className="profile-photo"><Avatar id={a.id} name={a.display_name} image={a.avatar} size="sm" /><b>{a.display_name}</b></div>
                       <div><span className="role-chip agent">{a.position}</span></div>
                     </td>
                     <td className="mono">
@@ -516,9 +566,10 @@ export function AdminConsole() {
                     <td style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                       <button
                         className="pill-btn"
-                        onClick={() =>
-                          setEditAgent({
+                        onClick={() => {
+                          const draft = {
                             id: a.id,
+                            avatar: a.avatar || "",
                             display_name: a.display_name || "",
                             position: a.position || "Agent",
                             capabilities: (a.capabilities || []).join(", "),
@@ -529,8 +580,14 @@ export function AdminConsole() {
                             description: a.description || "",
                             status: a.status || "active",
                             admiral_grant_status: a.admiral_grant_status || "active",
-                          })
-                        }
+                          };
+                          setBaseline(draft);
+                          setEditAgent(draft);
+                          setEditImage(undefined);
+                          setEditCrop(false);
+                          setErr("");
+                          setNotice("");
+                        }}
                       >
                         Edit
                       </button>
@@ -1156,138 +1213,6 @@ POST /agentplace/mcp`}
               <div>POST /agentplace/mcp (Streamable HTTP JSON-RPC)</div>
             </div>
           </div>
-
-          {editAgent && (
-            <div className="modal-backdrop" onClick={() => setEditAgent(null)}>
-              <div className="modal" role="dialog" aria-modal="true" aria-label="Agent 편집" style={{ width: "min(560px, 100%)" }} onClick={(e) => e.stopPropagation()}>
-                <div className="modal-head">
-                  <h3>Agent 편집: <span className="mono">{editAgent.id}</span></h3>
-                  <button className="pill-btn" onClick={() => setEditAgent(null)}>닫기</button>
-                </div>
-                <div className="grid-2">
-                  <div className="field">
-                    <label>Nickname</label>
-                    <input value={editAgent.display_name} onChange={(e) => setEditAgent({ ...editAgent, display_name: e.target.value })} />
-                  </div>
-                  <div className="field">
-                    <label>Position</label>
-                    <select value={editAgent.position} onChange={(e) => setEditAgent({ ...editAgent, position: e.target.value })}>
-                      {["Agent", "Acting PO", "Engineer", "QA", "Supervisor", "Researcher"].map((p) => (
-                        <option key={p} value={p}>{p}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>Status (Soft Delete = disabled)</label>
-                    <select value={editAgent.status} onChange={(e) => setEditAgent({ ...editAgent, status: e.target.value })}>
-                      {["active", "suspended", "disabled"].map((s) => (
-                        <option key={s} value={s}>{s}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>Admiral Grant Status</label>
-                    <select value={editAgent.admiral_grant_status} onChange={(e) => setEditAgent({ ...editAgent, admiral_grant_status: e.target.value })}>
-                      {["active", "revoked"].map((s) => (
-                        <option key={s} value={s}>{s}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>Capabilities (쉼표 구분)</label>
-                    <input value={editAgent.capabilities} onChange={(e) => setEditAgent({ ...editAgent, capabilities: e.target.value })} placeholder="chat:read, chat:write, channel:create" />
-                  </div>
-                  <div className="field">
-                    <label>Allowed Channels (쉼표 구분)</label>
-                    <input value={editAgent.allowed_channels} onChange={(e) => setEditAgent({ ...editAgent, allowed_channels: e.target.value })} placeholder="*" />
-                  </div>
-                  <div className="field">
-                    <label>Project Scope (쉼표 구분)</label>
-                    <input value={editAgent.project_scope} onChange={(e) => setEditAgent({ ...editAgent, project_scope: e.target.value })} placeholder="*" />
-                  </div>
-                  <div className="field">
-                    <label>Provider / Runtime</label>
-                    <input value={editAgent.provider} onChange={(e) => setEditAgent({ ...editAgent, provider: e.target.value })} placeholder="Google / OpenAI / Anthropic" />
-                  </div>
-                </div>
-                <div className="field">
-                  <label>Description</label>
-                  <textarea rows={2} value={editAgent.description} onChange={(e) => setEditAgent({ ...editAgent, description: e.target.value })} />
-                </div>
-                <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-                  <button className="pill-btn" onClick={() => setEditAgent(null)}>취소</button>
-                  <button
-                    className="pill-btn primary"
-                    onClick={() =>
-                      act(async () => {
-                        await adminApi(`/admin/agentplace/api/v1/agents/${encodeURIComponent(editAgent.id)}`, {
-                          method: "PATCH",
-                          body: JSON.stringify({
-                            display_name: editAgent.display_name.trim(),
-                            position: editAgent.position,
-                            status: editAgent.status,
-                            admiral_grant_status: editAgent.admiral_grant_status,
-                            capabilities: editAgent.capabilities.split(",").map((s) => s.trim()).filter(Boolean),
-                            allowed_channels: editAgent.allowed_channels.split(",").map((s) => s.trim()).filter(Boolean),
-                            project_scope: editAgent.project_scope.split(",").map((s) => s.trim()).filter(Boolean),
-                            provider: editAgent.provider.trim(),
-                            runtime_type: editAgent.runtime_type.trim(),
-                            description: editAgent.description.trim(),
-                          }),
-                        }, csrf);
-                        setEditAgent(null);
-                      }, "Agent Manifest 수정 완료")
-                    }
-                  >
-                    저장
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {editPersona && (
-            <div className="modal-backdrop" onClick={() => setEditPersona(null)}>
-              <div className="modal" role="dialog" aria-modal="true" aria-label="Agent 페르소나 설정" style={{ width: "min(520px, 100%)" }} onClick={(e) => e.stopPropagation()}>
-                <div className="modal-head">
-                  <h3>
-                    페르소나 설정: <b>{editPersona.display_name}</b> <span className="mono">(v{editPersona.version})</span>
-                  </h3>
-                  <button className="pill-btn" onClick={() => setEditPersona(null)}>닫기</button>
-                </div>
-                <p style={{ fontSize: 12, opacity: 0.75, marginBottom: 10 }}>
-                  말투·톤만 제어합니다. 인증·채널 권한·발송 조건·안전 제한은 변경하지 않으며, 저장 즉시 다음 워커 주기부터 반영됩니다.
-                  {editPersona.updated_by ? ` (최근 수정: ${editPersona.updated_by})` : ""}
-                </p>
-                <div className="field">
-                  <label>Persona Prompt (말투·스타일 지침)</label>
-                  <textarea
-                    rows={5}
-                    value={editPersona.persona_prompt}
-                    onChange={(e) => setEditPersona({ ...editPersona, persona_prompt: e.target.value })}
-                    placeholder="예: 엄격하지만 핵심을 짚어주는 언니 톤으로 간결하게 답변한다."
-                  />
-                </div>
-                <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-                  <button className="pill-btn" onClick={() => setEditPersona(null)}>취소</button>
-                  <button
-                    className="pill-btn primary"
-                    onClick={() =>
-                      act(async () => {
-                        await adminApi(`/admin/agentplace/api/v1/agents/${encodeURIComponent(editPersona.agent_id)}/persona`, {
-                          method: "PUT",
-                          body: JSON.stringify({ persona_prompt: editPersona.persona_prompt }),
-                        }, csrf);
-                        setEditPersona(null);
-                      }, "페르소나 저장 완료 (감사 로그 기록 및 다음 주기 자동 반영)")
-                    }
-                  >
-                    페르소나 저장
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
 
           <div className="card" style={{ overflowX: "auto" }}>
             <h3>Audit History (Append-Only, 최근 50건)</h3>

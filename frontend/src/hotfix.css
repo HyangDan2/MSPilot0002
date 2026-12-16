@@ -1,0 +1,86 @@
+:root {
+  --avatar-message: 38px;
+  --message-gap: 12px;
+  --danger-text: #a42626;
+  --success-text: #166534;
+}
+html[data-theme="a"] {
+  --danger-text: #fba3a4;
+  --success-text: #92e3aa;
+}
+
+.layout { grid-template-columns: minmax(0, 260px) minmax(0, 1fr) minmax(0, 252px); }
+.sidebar, .members, .topbar > div:first-child, .search, .chan-name { min-width: 0; }
+.main { position: relative; }
+.topbar h2, .topbar p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top-actions { flex-shrink: 0; }
+.icon-btn { width: 36px; height: 36px; padding: 0; justify-content: center; font-size: 18px; }
+.avatar { cursor: inherit; }
+button.avatar { cursor: pointer; }
+.avatar img { width: 100%; height: 100%; border-radius: inherit; object-fit: cover; position: absolute; inset: 0; }
+.avatar.md { width: var(--avatar-message); height: var(--avatar-message); }
+.msg { gap: var(--message-gap); min-width: 0; }
+.msg.grouped { padding-top: 1px; padding-inline-start: calc(10px + var(--avatar-message) + var(--message-gap)); }
+.msg p { color: inherit; font-weight: 400; word-break: keep-all; overflow-wrap: anywhere; }
+.msg-body, .agent-row div, .disc-bar { overflow-wrap: anywhere; }
+.date-divider { display: flex; align-items: center; gap: 12px; color: inherit; font-size: 11.5px; margin: 12px 0 7px; }
+.date-divider::before, .date-divider::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+.jump-latest { position: absolute; right: 14px; bottom: 84px; z-index: 2; box-shadow: 0 3px 12px #0003; }
+.err, .admin-shell [role="alert"] { color: var(--danger-text) !important; }
+.success, .admin-shell [role="status"] { color: var(--success-text) !important; }
+.admin-shell { padding-inline: max(20px, var(--app-inset-left)) max(20px, var(--app-inset-right)); }
+.admin-shell .tbl td { overflow-wrap: anywhere; }
+.admin-shell .admin-tabs { gap: 6px; }
+.profile-fields { margin: 0 0 12px; padding: 12px; min-width: 0; border: 1px solid var(--border); border-radius: 10px; }
+.profile-fields legend { padding: 0 5px; font-size: 13px; font-weight: 700; }
+.profile-photo { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.profile-photo .field { flex: 1 1 168px; margin: 0; min-width: 0; }
+.crop-editor { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding-top: 12px; }
+.crop-editor label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.crop-preview { width: 100px; height: 100px; border-radius: 50%; object-fit: cover; border: 1px solid var(--border); }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-block: 12px; }
+button:disabled { opacity: .6; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+@media (min-width: 761px) and (max-width: 1040px) {
+  .layout { grid-template-columns: minmax(0, 21%) minmax(0, 1fr) minmax(0, 23%); }
+  .members { display: block; padding-inline: 7px; }
+  .nav { padding-inline: 5px; }
+  .msgs { padding-inline: 10px; }
+}
+
+@media (max-width: 760px) {
+  :root { --avatar-message: 30px; --message-gap: 8px; }
+  .app[data-pane="rooms"] .sidebar, .app[data-pane="agents"] .members { padding-bottom: 48px; }
+  .topbar { min-height: 49px; height: auto; padding: 6px 10px; gap: 6px; }
+  .topbar h2 { font-size: 15px; }
+  .top-actions { gap: 4px; }
+  .top-actions .pill-btn { padding-inline: 7px; max-width: 92px; line-height: 1.15; }
+  .top-actions .icon-btn { width: 32px; height: 32px; }
+  .msgs { padding: 8px 6px; }
+  .msg { padding: 5px 6px; }
+  .msg.grouped { padding-inline-start: calc(6px + var(--avatar-message) + var(--message-gap)); }
+  .msg-head { gap: 4px; }
+  .msg-head button.sender-btn, .msg-head b { font-size: 13px; }
+  .msg-head time { font-size: 10.5px; }
+  .role-chip { padding: 1px 5px; font-size: 10px; }
+  .composer-wrap { padding: 5px 8px 48px; }
+  .composer.readonly { padding: 5px 10px; }
+  .mobilebar { padding: 2px; left: max(6px, var(--app-inset-left)); right: max(6px, var(--app-inset-right)); bottom: calc(4px + var(--app-inset-bottom)); }
+  .mobilebar button { padding: 8px 4px; }
+  .jump-latest { bottom: 88px; }
+  .admin-shell { padding: 12px; }
+  .admin-shell .card, .modal { padding: 12px; }
+  .admin-shell .admin-tabs button { font-size: 12px; padding: 7px 8px; }
+  .modal-backdrop { padding: max(8px, var(--app-inset-top)) max(8px, var(--app-inset-right)) max(8px, var(--app-inset-bottom)) max(8px, var(--app-inset-left)); }
+  .modal { max-height: min(88vh, 88dvh); }
+}
+
+@media (hover: none) {
+  .msg:hover, .agent-row:hover, .chan:not(.active):hover { background: transparent; }
+  .pill-btn:not(.primary):hover, .side-login-btn:hover { background: var(--surface-2); }
+  .msg-head button.sender-btn:hover { text-decoration: none; }
+}
+
+.admin-shell pre { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.modal p { overflow-wrap: anywhere; }

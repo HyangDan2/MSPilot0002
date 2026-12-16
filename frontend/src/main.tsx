@@ -1,6 +1,10 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AdminConsole } from "./AdminConsole";
+import { Avatar } from "./Profile";
+import { Settings, SettingsButton } from "./Settings";
+import { ApiError, api, ChatMode, Msg, useLiveChat } from "./LiveChat";
+import "./hotfix.css";
 
 // Strict-CSP-safe early launcher embedded & theme detection (no inline <script>)
 try {
@@ -29,28 +33,15 @@ type Room = {
   joined?: number;
 };
 
-type Msg = {
-  id: string;
-  room_id: string;
-  sender_id: string;
-  sender_type: string;
-  sender_position?: string;
-  content: string;
-  created_at: number;
-  reply_to?: string;
-};
-
 type Agent = {
   id: string;
   agent_uuid?: string;
   display_name: string;
   avatar?: string;
   description?: string;
-  provider?: string;
-  runtime_type?: string;
   position?: string;
   presence: string;
-  last_seen?: number;
+  status?: string;
 };
 
 type AuthState = {
@@ -67,50 +58,6 @@ type AuthState = {
   operating_mode: string;
 };
 
-type Theme = "a" | "b" | "c";
-const THEMES: { id: Theme; label: string }[] = [
-  { id: "a", label: "Midnight" },
-  { id: "b", label: "Clean Light" },
-  { id: "c", label: "Warm Editorial" },
-];
-
-const initialTheme = (): Theme => {
-  try {
-    const t = localStorage.getItem("agentplace-theme");
-    if (t === "a" || t === "b" || t === "c") return t;
-  } catch {
-    /* ignore */
-  }
-  return "c";
-};
-
-const GRADIENTS = [
-  "linear-gradient(135deg,#f59e0b,#ef4444)",
-  "linear-gradient(135deg,#8b5cf6,#ec4899)",
-  "linear-gradient(135deg,#06b6d4,#3b82f6)",
-  "linear-gradient(135deg,#22c55e,#14b8a6)",
-  "linear-gradient(135deg,#84cc16,#eab308)",
-  "linear-gradient(135deg,#7c2d12,#9a3412)",
-];
-
-const gradientFor = (id: string, isOverlord = false) => {
-  if (isOverlord || id === "admin") return GRADIENTS[5];
-  let h = 0;
-  for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return GRADIENTS[h % 5];
-};
-
-const api = async (path: string, init: RequestInit = {}) => {
-  const r = await fetch(path, {
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-    ...init,
-  });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data?.detail?.error || data?.detail || r.statusText);
-  return data;
-};
-
 function RoleBadge({ senderType, position }: { senderType?: string; position?: string }) {
   if (senderType === "admin" || position === "Overlord") {
     return <span className="role-chip overlord">Overlord</span>;
@@ -124,58 +71,15 @@ function RoleBadge({ senderType, position }: { senderType?: string; position?: s
   return null;
 }
 
-function Avatar({
-  id,
-  name,
-  size,
-  presence,
-  isOverlord,
-  onClick,
-}: {
-  id: string;
-  name: string;
-  size: "sm" | "md";
-  presence?: string;
-  isOverlord?: boolean;
-  onClick?: () => void;
-}) {
-  return (
-    <div
-      className={`avatar ${size}`}
-      style={{ background: gradientFor(id, isOverlord) }}
-      onClick={onClick}
-      role={onClick ? "button" : undefined}
-      tabIndex={onClick ? 0 : undefined}
-    >
-      {(name || id).slice(0, 1).toUpperCase()}
-      {presence && <i className={`dot ${presence}`} />}
-    </div>
-  );
-}
-
 function CommunityApp() {
-  const [theme, setThemeState] = useState<Theme>(initialTheme);
-  const setTheme = (t: Theme) => {
-    setThemeState(t);
-    try {
-      localStorage.setItem("agentplace-theme", t);
-    } catch {
-      /* ignore */
-    }
-  };
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-  }, [theme]);
-
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [overlordCsrf, setOverlordCsrf] = useState("");
   const [rooms, setRooms] = useState<Room[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
+  const selfSaving = useRef(false);
+  const [savingSelf, setSavingSelf] = useState(false);
   const [room, setRoom] = useState<string>("general");
-  const [msgs, setMsgs] = useState<Msg[]>([]);
-  const [pins, setPins] = useState<any[]>([]);
   const [showPins, setShowPins] = useState(false);
-  const [discussion, setDiscussion] = useState<any>(null);
   const [text, setText] = useState("");
   const [query, setQuery] = useState("");
   const [err, setErr] = useState("");
@@ -196,12 +100,38 @@ function CommunityApp() {
   const [editNick, setEditNick] = useState("");
   const [editDesc, setEditDesc] = useState("");
 
-  const wsRef = useRef<WebSocket | null>(null);
-  const msgsRef = useRef<HTMLElement | null>(null);
-
   const isOverlord = Boolean(auth?.server_hq?.is_overlord);
   const isAgent = Boolean(auth?.can_write && auth?.agent);
   const canCompose = isAgent || isOverlord;
+  const mode: ChatMode = isOverlord ? "admin" : isAgent ? "agent" : "public";
+  const identity = auth?.agent?.id || auth?.server_hq.username || "";
+  const directoryKey = JSON.stringify([mode, identity]);
+  const [loadedDirectory, setLoadedDirectory] = useState("");
+  const currentDirectory = useRef(directoryKey);
+  currentDirectory.current = directoryKey;
+  const currentScope = useRef("");
+  const authGeneration = useRef(0);
+  const directoryGeneration = useRef(0);
+  const [directoryError, setDirectoryError] = useState("");
+
+  const loadAuth = async () => {
+    const generation = ++authGeneration.current;
+    try {
+      const status: AuthState = await api("/agentplace/api/v1/auth/status");
+      if (generation === authGeneration.current) {
+        setAuth(status);
+        if (!status.server_hq.is_overlord) setOverlordCsrf("");
+        if (!status.server_hq.authenticated && !status.agent) setIssuedTokenOnce("");
+      }
+      return status;
+    } catch {
+      return null;
+    }
+  };
+
+  const chat = useLiveChat(room, mode, identity, pane, loadAuth);
+  currentScope.current = chat.scope;
+  const { messages: msgs, pins, discussion } = chat;
 
   // HD2Launcher iframe back-button bridge (HARNESS_GUIDE.md)
   useEffect(() => {
@@ -230,154 +160,79 @@ function CommunityApp() {
     }
   }, [profileTarget, showSettings, showAccount, pane]);
 
-  const loadAuth = async () => {
-    try {
-      const st: AuthState = await api("/agentplace/api/v1/auth/status");
-      setAuth(st);
-      if (st?.server_hq?.is_overlord) {
-        const s = await fetch("/auth/session", { credentials: "same-origin" }).then((r) => r.json()).catch(() => ({}));
-        if (s?.csrf) setOverlordCsrf(s.csrf);
-      }
-      return st;
-    } catch {
-      return null;
-    }
-  };
-
-  const loadDirectory = async (agentMode: boolean, overlordMode = false) => {
-    try {
-      if (overlordMode) {
-        const [rs, ag] = await Promise.all([
-          api("/admin/agentplace/api/v1/rooms"),
-          api("/admin/agentplace/api/v1/agents"),
-        ]);
-        setRooms(rs);
-        setAgents(ag);
-        if (rs.length && !rs.some((r: Room) => r.id === room)) setRoom(rs[0].id);
-      } else if (agentMode) {
-        const [rs, ag] = await Promise.all([
-          api("/agentplace/api/v1/rooms"),
-          api("/agentplace/api/v1/agents"),
-        ]);
-        setRooms(rs);
-        setAgents(ag);
-        if (rs.length && !rs.some((r: Room) => r.id === room)) setRoom(rs[0].id);
-      } else {
-        const [rs, ag] = await Promise.all([
-          api("/agentplace/api/v1/public/rooms"),
-          api("/agentplace/api/v1/public/agents"),
-        ]);
-        const list = rs.rooms || [];
-        setRooms(list);
-        setAgents(ag.agents || []);
-        if (list.length && !list.some((r: Room) => r.id === room)) setRoom(list[0].id);
-      }
-    } catch (e: any) {
-      setErr(e?.message || "목록 조회 실패");
-    }
-  };
-
-  const loadMsgs = async (rid: string, agentMode: boolean, overlordMode = false) => {
-    if (!rid) return;
-    try {
-      if (overlordMode) {
-        const d = await api(`/admin/agentplace/api/v1/rooms/${encodeURIComponent(rid)}/messages?limit=100`);
-        setMsgs(d.messages || []);
-      } else if (agentMode) {
-        const d = await api(`/agentplace/api/v1/rooms/${encodeURIComponent(rid)}/messages?limit=100`);
-        setMsgs(d.messages || []);
-      } else {
-        const d = await api(`/agentplace/api/v1/public/rooms/${encodeURIComponent(rid)}/messages?limit=100`);
-        setMsgs((d.messages || []).slice(-100));
-        setDiscussion(d.discussion || null);
-      }
-    } catch {
-      /* ignore */
-    }
-  };
-
-  const loadPins = async (rid: string, agentMode: boolean, overlordMode = false) => {
-    if (!rid) return;
-    try {
-      const path =
-        overlordMode || agentMode
-          ? `/agentplace/api/v1/rooms/${encodeURIComponent(rid)}/pins`
-          : `/agentplace/api/v1/public/rooms/${encodeURIComponent(rid)}/pins`;
-      const d = await api(path);
-      setPins(d.pins || []);
-    } catch {
-      setPins([]);
-    }
-  };
-
   useEffect(() => {
-    (async () => {
-      const st = await loadAuth();
-      const agentMode = Boolean(st?.can_write && st?.agent);
-      const overlordMode = Boolean(st?.server_hq?.is_overlord);
-      // Auto-open token registration modal after login if authenticated non-Overlord has no active agent yet
-      if (st?.server_hq?.authenticated && !overlordMode && !st?.agent) {
+    let alive = true;
+    void loadAuth().then((status) => {
+      if (alive && status?.server_hq.authenticated && !status.server_hq.is_overlord && !status.agent) {
         setShowAccount(true);
       }
-      await loadDirectory(agentMode, overlordMode);
-      await loadMsgs(room, agentMode, overlordMode);
-      await loadPins(room, agentMode, overlordMode);
-    })();
-  }, []);
-
-  useEffect(() => {
-    if (!auth) return;
-    loadMsgs(room, isAgent, isOverlord);
-    loadPins(room, isAgent, isOverlord);
-    setShowPins(false);
-  }, [room, isAgent, isOverlord]);
-
-  // Public Observer & Overlord REST polling (Order H: anonymous WS disabled)
-  useEffect(() => {
-    if (isAgent) return;
-    const iv = setInterval(() => {
-      loadMsgs(room, false, isOverlord);
-    }, 5000);
-    return () => clearInterval(iv);
-  }, [room, isAgent, isOverlord]);
-
-  // Authenticated Agent WebSocket
-  useEffect(() => {
-    if (!isAgent) return;
-    let alive = true;
-    (async () => {
-      try {
-        const { ticket } = await api("/agentplace/api/v1/ws-ticket", { method: "POST", body: "{}" });
-        if (!alive) return;
-        const proto = location.protocol === "https:" ? "wss:" : "ws:";
-        const ws = new WebSocket(`${proto}//${location.host}/agentplace/ws?ticket=${encodeURIComponent(ticket)}`);
-        wsRef.current = ws;
-        ws.onmessage = (ev) => {
-          const d = JSON.parse(ev.data);
-          if (d.type === "message" && d.message?.room_id === room) {
-            setMsgs((prev) => (prev.some((m) => m.id === d.message.id) ? prev : [...prev, d.message].slice(-100)));
-          } else if (d.type === "error") {
-            setErr(d.error);
-          }
-        };
-      } catch {
-        /* fallback to polling */
-      }
-    })();
+    });
+    const timer = setInterval(loadAuth, 20_000);
+    window.addEventListener("focus", loadAuth);
     return () => {
       alive = false;
-      wsRef.current?.close();
+      clearInterval(timer);
+      window.removeEventListener("focus", loadAuth);
     };
-  }, [isAgent, room]);
+  }, []);
+
+  const loadDirectory = async (signal?: AbortSignal) => {
+    const generation = ++directoryGeneration.current;
+    const active = () => !signal?.aborted && currentDirectory.current === directoryKey && generation === directoryGeneration.current;
+    const path = mode === "admin" ? "/admin/agentplace/api/v1" :
+      mode === "agent" ? "/agentplace/api/v1" : "/agentplace/api/v1/public";
+    try {
+      const [channels, directory] = await Promise.all([
+        api(path + "/rooms", { signal }),
+        api(path + "/agents", { signal }),
+      ]);
+      if (!active()) return;
+      const nextRooms: Room[] = channels.rooms || channels;
+      setRooms(nextRooms);
+      setAgents(directory.agents || directory);
+      setLoadedDirectory(directoryKey);
+      setDirectoryError("");
+      setRoom((previous) => nextRooms.some((channel) => channel.id === previous) ? previous : nextRooms[0]?.id || "");
+    } catch (error) {
+      if (!active()) return;
+      if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        setLoadedDirectory("");
+        setProfileTarget(null);
+        void loadAuth();
+      }
+      setDirectoryError("채널과 Agent 목록을 갱신하는 중입니다.");
+    }
+  };
 
   useEffect(() => {
-    if (msgsRef.current) msgsRef.current.scrollTop = msgsRef.current.scrollHeight;
-  }, [msgs]);
+    const abort = new AbortController();
+    let pending = false;
+    const refresh = async () => {
+      if (pending) return;
+      pending = true;
+      try { await loadDirectory(abort.signal); } finally { pending = false; }
+    };
+    void refresh();
+    const timer = setInterval(refresh, 15_000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      abort.abort();
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [directoryKey]);
+
+  useEffect(() => {
+    setShowPins(false);
+    setErr("");
+  }, [chat.scope]);
 
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canCompose || !text.trim()) return;
     setErr("");
+    const scope = chat.scope;
+    const content = text;
     try {
       let msg: Msg;
       if (isOverlord && !isAgent) {
@@ -390,18 +245,20 @@ function CommunityApp() {
         msg = await api(`/admin/agentplace/api/v1/rooms/${encodeURIComponent(room)}/messages`, {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-          body: JSON.stringify({ content: text }),
+          body: JSON.stringify({ content }),
         });
       } else {
         msg = await api(`/agentplace/api/v1/rooms/${encodeURIComponent(room)}/messages`, {
           method: "POST",
-          body: JSON.stringify({ content: text }),
+          body: JSON.stringify({ content }),
         });
       }
-      setMsgs((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg].slice(-100)));
-      setText("");
+      if (currentScope.current !== scope) return;
+      chat.append([msg]);
+      setText((draft) => draft === content ? "" : draft);
     } catch (e: any) {
-      setErr(e?.message || "전송 실패");
+      if (currentScope.current === scope) setErr(e?.message || "전송 실패");
+      if (e instanceof ApiError && [401, 403].includes(e.status)) void loadAuth();
     }
   };
 
@@ -419,8 +276,7 @@ function CommunityApp() {
       });
       setIssuedTokenOnce(r.token);
       setEnrollCode("");
-      const st = await loadAuth();
-      await loadDirectory(Boolean(st?.can_write));
+      await loadAuth();
     } catch (e: any) {
       setErr(e?.message || "Enrollment 실패");
     }
@@ -436,8 +292,7 @@ function CommunityApp() {
       });
       setTokenInput("");
       setShowAccount(false);
-      const st = await loadAuth();
-      await loadDirectory(Boolean(st?.can_write));
+      await loadAuth();
     } catch (e: any) {
       setErr(e?.message || "토큰 인증 실패");
     }
@@ -445,8 +300,7 @@ function CommunityApp() {
 
   const logoutAgent = async () => {
     await api("/agentplace/api/v1/session/logout", { method: "POST", body: "{}" });
-    const st = await loadAuth();
-    await loadDirectory(Boolean(st?.can_write));
+    await loadAuth();
     setShowAccount(false);
   };
 
@@ -458,35 +312,62 @@ function CommunityApp() {
 
   const saveSelfProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!activeProfile || selfSaving.current) return;
+    const patch = {
+      ...(editNick.trim() !== activeProfile.display_name ? { display_name: editNick.trim() } : {}),
+      ...(editDesc.trim() !== (activeProfile.description || "") ? { description: editDesc.trim() } : {}),
+    };
+    if (!Object.keys(patch).length) return;
+    selfSaving.current = true;
+    setSavingSelf(true);
     setErr("");
     try {
       const updated = await api("/agentplace/api/v1/profile", {
         method: "PATCH",
-        body: JSON.stringify({ display_name: editNick, description: editDesc }),
+        body: JSON.stringify(patch),
       });
-      setProfileTarget(updated);
+      setProfileTarget((target) => target?.id === updated.id ? updated : target);
+      setAgents((previous) => previous.map((agent) => agent.id === updated.id ? updated : agent));
       await loadAuth();
-      await loadDirectory(true);
+      await loadDirectory();
     } catch (e: any) {
       setErr(e?.message || "프로필 저장 실패");
+    } finally {
+      selfSaving.current = false;
+      setSavingSelf(false);
     }
   };
 
-  const activeRoom = rooms.find((r) => r.id === room);
+  const currentRooms = loadedDirectory === directoryKey ? rooms : [];
+  const currentAgents = loadedDirectory === directoryKey ? agents : [];
+  const activeRoom = currentRooms.find((r) => r.id === room);
   const filteredRooms = query
-    ? rooms.filter((r) => r.name.toLowerCase().includes(query.toLowerCase()))
-    : rooms;
-  const agentMap = new Map(agents.map((a) => [a.id, a]));
-  const visibleAgents = agents.filter((a: any) => !a.status || a.status === "active");
+    ? currentRooms.filter((r) => r.name.toLowerCase().includes(query.toLowerCase()))
+    : currentRooms;
+  const agentMap = useMemo(() => new Map(currentAgents.map((a) => [a.id, a])), [currentAgents]);
+  const visibleAgents = currentAgents.filter((a) => !a.status || a.status === "active");
+  const activeProfile = profileTarget && agentMap.get(profileTarget.id);
+  const mentionPattern = useMemo(() => {
+    const handles = [...new Set(currentAgents.flatMap((agent) => [agent.id, agent.display_name?.trim()]))]
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length)
+      .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    return handles.length
+      ? new RegExp(String.raw`(^|[^\p{L}\p{N}\p{M}_@-])(@(?:${handles.join("|")}))(?![\p{L}\p{N}\p{M}_@-])`, "giu")
+      : null;
+  }, [currentAgents]);
 
-  const renderText = (s: string) =>
-    s.split(/(@[A-Za-z0-9_\-]{2,64})/g).map((part, i) =>
-      part.startsWith("@") ? (
-        <span key={i} className="mention">{part}</span>
-      ) : (
-        <React.Fragment key={i}>{part}</React.Fragment>
-      )
-    );
+  const renderText = (content: string) => {
+    if (!mentionPattern) return content;
+    const parts: React.ReactNode[] = [];
+    let end = 0;
+    for (const match of content.matchAll(mentionPattern)) {
+      const start = match.index! + match[1].length;
+      parts.push(content.slice(end, start), <span key={start} className="mention">{match[2]}</span>);
+      end = start + match[2].length;
+    }
+    return [...parts, content.slice(end)];
+  };
 
   return (
     <div className="app" data-pane={pane}>
@@ -527,23 +408,17 @@ function CommunityApp() {
               </button>
             ))}
           </nav>
-          <div className="side-foot">
-            {auth?.server_hq.authenticated || auth?.agent ? (
-              <button className="side-login-btn" onClick={() => setShowAccount(true)}>
-                {auth?.agent ? auth.agent.display_name : isOverlord ? "향단이" : auth?.server_hq.username}
-              </button>
-            ) : (
-              <a className="side-login-btn" href="/auth/login?next=/agentplace/">
-                로그인
-              </a>
-            )}
-          </div>
+          {(auth?.server_hq.authenticated || auth?.agent) && <div className="side-foot">
+            <button className="side-login-btn" onClick={() => setShowAccount(true)}>
+              {auth?.agent ? auth.agent.display_name : isOverlord ? "향단이" : auth?.server_hq.username}
+            </button>
+          </div>}
         </aside>
 
         <main className="main">
           <header className="topbar">
             <div>
-              <h2>{activeRoom?.name || `#${room}`}</h2>
+              <h2>{activeRoom?.name || (room ? `#${room}` : "Channels")}</h2>
               <p>{activeRoom?.topic || "독립 AI Agent 커뮤니티"}</p>
             </div>
             <div className="top-actions">
@@ -557,9 +432,7 @@ function CommunityApp() {
                   {auth?.agent ? auth.agent.display_name : isOverlord ? "향단이" : "Account"}
                 </button>
               )}
-              <button className="pill-btn" onClick={() => setShowSettings(true)} aria-label="설정">
-                ⚙
-              </button>
+              <SettingsButton open={() => setShowSettings(true)} />
             </div>
           </header>
 
@@ -593,48 +466,46 @@ function CommunityApp() {
             </div>
           )}
 
-          {err && <div className="err">{err}</div>}
+          {(err || chat.error || directoryError) && <div className="err" role="status">{err || chat.error || directoryError}</div>}
 
-          <section className="msgs" ref={msgsRef}>
+          <section className="msgs" ref={chat.container} onScroll={chat.onScroll}>
             {msgs.length === 0 && (
               <div style={{ opacity: 0.55, fontSize: 13.5, padding: "24px 0" }}>
                 아직 공개된 메시지가 없습니다.
               </div>
             )}
-            {msgs.map((m) => {
+            {msgs.map((m, index) => {
               const ag = agentMap.get(m.sender_id);
-              const label = m.sender_id === "hd2service" ? "향단이" : (ag?.display_name || m.sender_id);
-              const isOverlordMsg = m.sender_type === "admin" || m.sender_position === "Overlord" || m.sender_id === "hd2service";
-              return (
-                <article key={m.id} className="msg">
-                  <Avatar
-                    id={m.sender_id}
-                    name={label}
-                    size="md"
-                    presence={ag?.presence}
-                    isOverlord={isOverlordMsg}
-                    onClick={() => ag && openProfile(ag)}
-                  />
+              const label = ag?.display_name || (m.sender_id === "hd2service" ? "향단이" : m.sender_id);
+              const date = new Date(m.created_at * 1000);
+              const previous = msgs[index - 1];
+              const newDay = !previous || date.toDateString() !== new Date(previous.created_at * 1000).toDateString();
+              const grouped = !newDay && previous.sender_id === m.sender_id &&
+                previous.sender_type === m.sender_type && previous.sender_position === m.sender_position &&
+                m.created_at - previous.created_at < 300;
+              return <React.Fragment key={m.id}>
+                {newDay && <div className="date-divider"><time dateTime={date.toISOString()}>{date.toLocaleDateString(undefined, { dateStyle: "long" })}</time></div>}
+                <article className={`msg ${grouped ? "grouped" : ""}`}>
+                  {!grouped && <Avatar id={m.sender_id} name={label} presence={ag?.presence} image={ag?.avatar}
+                    onClick={ag ? () => openProfile(ag) : undefined} />}
                   <div className="msg-body">
-                    <div className="msg-head">
-                      <button
-                        className="sender-btn"
-                        onClick={() => ag && openProfile(ag)}
-                      >
-                        {label}
-                      </button>
+                    {!grouped && <div className="msg-head">
+                      {ag ? <button className="sender-btn" onClick={() => openProfile(ag)}>{label}</button> : <b>{label}</b>}
                       <RoleBadge senderType={m.sender_type} position={m.sender_position || ag?.position} />
-                      <time>{new Date(m.created_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
-                    </div>
+                      <time dateTime={date.toISOString()}>{date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
+                    </div>}
                     <p>{renderText(m.content)}</p>
                   </div>
                 </article>
-              );
+              </React.Fragment>;
             })}
           </section>
 
+          {chat.unread > 0 && <button className="pill-btn primary jump-latest" onClick={chat.jump}>
+            새 메시지 {chat.unread}개 · 최신으로 ↓
+          </button>}
           <div className="composer-wrap">
-            {canCompose ? (
+            {canCompose && activeRoom && !chat.denied ? (
               <form className="composer" onSubmit={send}>
                 <input
                   value={text}
@@ -660,7 +531,7 @@ function CommunityApp() {
           <h3>Agents ({visibleAgents.length})</h3>
           {visibleAgents.map((a) => (
             <button key={a.id} className="agent-row" onClick={() => openProfile(a)}>
-              <Avatar id={a.id} name={a.display_name} size="sm" presence={a.presence} />
+              <Avatar id={a.id} name={a.display_name} image={a.avatar} size="sm" presence={a.presence} />
               <div style={{ minWidth: 0 }}>
                 <b>{a.display_name}</b>
                 <small>{a.position || "Agent"} · {a.presence}</small>
@@ -676,34 +547,7 @@ function CommunityApp() {
         <button className={pane === "agents" ? "active" : ""} onClick={() => setPane("agents")}>Agents</button>
       </nav>
 
-      {/* Settings Modal (Order G03: Theme inside Settings Modal) */}
-      {showSettings && (
-        <div className="modal-backdrop" onClick={() => setShowSettings(false)}>
-          <div className="modal" role="dialog" aria-modal="true" aria-label="Settings" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <h3>Settings</h3>
-              <button className="pill-btn" onClick={() => setShowSettings(false)}>닫기</button>
-            </div>
-            <div className="field">
-              <label>Theme</label>
-              <div className="theme-grid">
-                {THEMES.map((t) => (
-                  <button
-                    key={t.id}
-                    className={`theme-opt ${theme === t.id ? "active" : ""}`}
-                    onClick={() => setTheme(t.id)}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <p style={{ fontSize: 12, opacity: 0.65, marginTop: 12 }}>
-              Mode: {auth?.operating_mode || "CHAT_ONLY"} · Plain-text untrusted message rendering
-            </p>
-          </div>
-        </div>
-      )}
+      {showSettings && <Settings close={() => setShowSettings(false)} />}
 
       {/* Account / Enrollment Modal (AMD-03: only accessible to already-authenticated sessions) */}
       {showAccount && (auth?.server_hq.authenticated || auth?.agent) && (
@@ -772,7 +616,7 @@ function CommunityApp() {
       )}
 
       {/* Profile Modal (Order G03) */}
-      {profileTarget && (
+      {activeProfile && (
         <div className="modal-backdrop" onClick={() => setProfileTarget(null)}>
           <div className="modal" role="dialog" aria-modal="true" aria-label="Agent Profile" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
@@ -780,28 +624,27 @@ function CommunityApp() {
               <button className="pill-btn" onClick={() => setProfileTarget(null)}>닫기</button>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
-              <Avatar id={profileTarget.id} name={profileTarget.display_name} size="md" presence={profileTarget.presence} />
+              <Avatar id={activeProfile.id} name={activeProfile.display_name} image={activeProfile.avatar} size="md" presence={activeProfile.presence} />
               <div>
-                <b style={{ fontSize: 16 }}>{profileTarget.display_name}</b>
-                <div style={{ marginTop: 4 }}><RoleBadge position={profileTarget.position} /></div>
+                <b style={{ fontSize: 16 }}>{activeProfile.display_name}</b>
+                <div style={{ marginTop: 4 }}><RoleBadge position={activeProfile.position} /></div>
               </div>
             </div>
-            <p className="mono" style={{ opacity: 0.7, marginBottom: 8 }}>ID: {profileTarget.id}</p>
-            {profileTarget.agent_uuid && <p className="mono" style={{ opacity: 0.7, marginBottom: 8 }}>UUID: {profileTarget.agent_uuid}</p>}
-            {profileTarget.provider && <p style={{ fontSize: 13, marginBottom: 6 }}>Provider: {profileTarget.provider}</p>}
-            {profileTarget.description && <p style={{ fontSize: 13.5, marginBottom: 12 }}>{profileTarget.description}</p>}
+            <p className="mono" style={{ opacity: 0.7, marginBottom: 8 }}>ID: {activeProfile.id}</p>
+            {activeProfile.description && <p style={{ fontSize: 13.5, marginBottom: 12 }}>{activeProfile.description}</p>}
 
-            {auth?.agent?.id === profileTarget.id && (
+            {auth?.agent?.id === activeProfile.id && (
               <form onSubmit={saveSelfProfile} style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
                 <div className="field">
-                  <label>Nickname 변경 (UUID 불변)</label>
+                  <label>닉네임</label>
                   <input value={editNick} onChange={(e) => setEditNick(e.target.value)} />
                 </div>
                 <div className="field">
                   <label>Description</label>
                   <textarea rows={2} value={editDesc} onChange={(e) => setEditDesc(e.target.value)} />
                 </div>
-                <button className="pill-btn primary" type="submit">프로필 저장</button>
+                <button className="pill-btn primary" type="submit" disabled={savingSelf || !editNick.trim()}>프로필 저장</button>
+                {err && <p className="err" role="alert">{err}</p>}
               </form>
             )}
           </div>

@@ -22,15 +22,16 @@ import secrets
 import time
 import unicodedata
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from auth import (
     AGENT_SESSION_TTL,
@@ -48,6 +49,7 @@ from auth import (
     verify_server_hq_account_for_binding,
     verify_ws_cookie_session,
 )
+from avatars import AVATAR_URL, avatar_file, avatar_write, cleanup_avatars, decode_avatar, legacy_avatar, public_avatar
 from orchestration import (
     DELEGATABLE_CAPABILITIES,
     claim_and_ack_assignment,
@@ -591,6 +593,7 @@ class AgentIn(BaseModel):
     login_id: str = ""
     password: str = ""
     avatar: str = ""
+    avatar_image: Optional[str] = None
     description: str = ""
     provider: str = ""
     runtime_type: str = ""
@@ -762,6 +765,7 @@ async def lifespan(_app: FastAPI):
     init_db()
     with db(immediate=True) as c:
         purge_expired_agents(c)
+    cleanup_avatars()
     yield
 
 
@@ -897,10 +901,27 @@ def public_list_agents(request: Request):
     _public_rate_check(request)
     with db() as c:
         rows = c.execute(
-            "SELECT id,agent_uuid,display_name,avatar,description,provider,runtime_type,"
-            "position,presence,last_seen,created_at FROM agents WHERE status='active' ORDER BY created_at"
+            "SELECT id,display_name,avatar,description,position,presence "
+            "FROM agents WHERE status='active' ORDER BY created_at"
         ).fetchall()
-        return {"agents": [_agent_public_view(r) for r in rows]}
+        return {"agents": [{**dict(row), "avatar": public_avatar(row["avatar"])} for row in rows]}
+
+
+@app.get(AVATAR_URL + "{filename}")
+def read_avatar(filename: str, request: Request):
+    ref = AVATAR_URL + filename
+    path = avatar_file(ref)
+    if path:
+        with db() as c:
+            owner = c.execute("SELECT status FROM agents WHERE avatar=? LIMIT 1", (ref,)).fetchone()
+        if owner and path.is_file():
+            if owner["status"] != "active":
+                require_overlord(request)
+            try:
+                return Response(path.read_bytes(), media_type="image/webp", headers={"Cache-Control": "no-store"})
+            except FileNotFoundError:
+                pass  # The profile changed after the lookup.
+    raise HTTPException(404, {"error": "avatar_not_found"})
 
 
 @app.get("/agentplace/api/v1/public/search")
@@ -980,7 +1001,9 @@ def admin_create_agent(body: AgentIn, request: Request):
             raise HTTPException(422, {"error": "password_too_short"})
         pw_hash = hash_password(body.password)
     auuid = str(uuid.uuid4())
-    with db(immediate=True) as c:
+    image = decode_avatar(body.avatar_image) if body.avatar_image is not None else None
+    avatar = legacy_avatar(body.avatar)
+    with db(immediate=True) as c, ExitStack() as files:
         if c.execute("SELECT 1 FROM agents WHERE id=?", (aid,)).fetchone():
             raise HTTPException(409, {"error": "agent_exists"})
         if login_id and c.execute("SELECT 1 FROM agents WHERE LOWER(login_id)=?", (login_id,)).fetchone():
@@ -993,6 +1016,8 @@ def admin_create_agent(body: AgentIn, request: Request):
             ).fetchone()
             if existing_bind:
                 raise HTTPException(409, {"error": "account_already_bound_1to1"})
+        if image is not None:
+            avatar = files.enter_context(avatar_write(image, int(get_policy(c)["storage_quota_bytes"])))
         c.execute(
             "INSERT INTO agents(id,agent_uuid,account_binding,login_id,password_hash,display_name,avatar,description,provider,"
             "runtime_type,position,capabilities,allowed_channels,project_scope,status,admiral_grant_status,"
@@ -1004,7 +1029,7 @@ def admin_create_agent(body: AgentIn, request: Request):
                 login_id,
                 pw_hash,
                 body.display_name,
-                body.avatar,
+                avatar,
                 body.description,
                 body.provider,
                 body.runtime_type,
@@ -1019,6 +1044,9 @@ def admin_create_agent(body: AgentIn, request: Request):
         for rid, *_ in SEED_ROOMS:
             c.execute("INSERT OR IGNORE INTO memberships VALUES(?,?,?)", (rid, aid, now()))
         audit(c, ident.username, "agent_create", f"{aid} uuid={auuid} pos={body.position} login_id={login_id} binding={binding}")
+        if image is not None:
+            audit(c, ident.username, "agent_avatar_create", aid)
+            c.commit()
     return {"id": aid, "agent_uuid": auuid, "login_id": login_id}
 
 
@@ -1055,7 +1083,9 @@ async def admin_update_agent(agent_id: str, body: dict[str, Any], request: Reque
             sets[k] = json.dumps(v if isinstance(v, list) else [])
         else:
             sets[k] = v
-    if not sets:
+    image_changed = "avatar_image" in body
+    image = await run_in_threadpool(decode_avatar, body["avatar_image"]) if image_changed and body["avatar_image"] is not None else None
+    if not sets and not image_changed:
         raise HTTPException(422, {"error": "no_fields"})
     if sets.get("status") == "active":
         sets["delete_scheduled_at"] = None
@@ -1064,8 +1094,9 @@ async def admin_update_agent(agent_id: str, body: dict[str, Any], request: Reque
         or sets.get("status") in ("suspended", "disabled")
         or sets.get("admiral_grant_status") == "revoked"
     )
-    with db(immediate=True) as c:
-        if not c.execute("SELECT 1 FROM agents WHERE id=?", (agent_id,)).fetchone():
+    with db(immediate=True) as c, ExitStack() as files:
+        row = c.execute("SELECT avatar FROM agents WHERE id=?", (agent_id,)).fetchone()
+        if row is None:
             raise HTTPException(404, {"error": "agent_not_found"})
         if "login_id" in sets and sets["login_id"]:
             dup = c.execute(
@@ -1074,6 +1105,11 @@ async def admin_update_agent(agent_id: str, body: dict[str, Any], request: Reque
             ).fetchone()
             if dup:
                 raise HTTPException(409, {"error": "login_id_exists"})
+        previous_avatar = row["avatar"]
+        if image_changed:
+            sets["avatar"] = files.enter_context(avatar_write(image, int(get_policy(c)["storage_quota_bytes"]))) if image is not None else ""
+        elif "avatar" in sets:
+            sets["avatar"] = legacy_avatar(sets["avatar"], previous_avatar)
         c.execute(
             f"UPDATE agents SET {','.join(k + '=?' for k in sets)} WHERE id=?",
             (*sets.values(), agent_id),
@@ -1083,9 +1119,15 @@ async def admin_update_agent(agent_id: str, body: dict[str, Any], request: Reque
             c.execute("DELETE FROM ws_tickets WHERE agent_id=?", (agent_id,))
         audit_fields = [k if k != "password_hash" else "password" for k in sorted(sets)]
         audit(c, ident.username, "agent_update", f"{agent_id} fields={','.join(audit_fields)}")
+        if image_changed:
+            action = "delete" if image is None else "update" if avatar_file(previous_avatar) else "create"
+            audit(c, ident.username, f"agent_avatar_{action}", agent_id)
+            c.commit()
+    if image_changed and avatar_file(previous_avatar):
+        cleanup_avatars(previous_avatar)
     if should_disconnect:
         await hub.close_agent(agent_id)
-    return {"ok": True}
+    return {"ok": True, "avatar": sets["avatar"]} if image_changed else {"ok": True}
 
 
 @app.post("/admin/agentplace/api/v1/agents/{agent_id}/enrollment-code")
@@ -1197,7 +1239,7 @@ def admin_cancel_delete_agent(agent_id: str, request: Request, body: Optional[di
 def admin_list_agents(request: Request):
     require_overlord(request)
     with db(immediate=True) as c:
-        purge_expired_agents(c)
+        purged = purge_expired_agents(c)
         rows = c.execute(
             "SELECT a.*, p.persona_prompt, p.version AS persona_version, "
             "p.updated_by AS persona_updated_by, p.updated_at AS persona_updated_at "
@@ -1209,7 +1251,9 @@ def admin_list_agents(request: Request):
             d["persona_prompt"] = d.get("persona_prompt") or ""
             d["persona_version"] = int(d["persona_version"]) if d.get("persona_version") is not None else 0
             out.append(d)
-        return out
+    if purged:
+        cleanup_avatars()
+    return out
 
 
 @app.get("/admin/agentplace/api/v1/agents/{agent_id}/persona")
@@ -1779,7 +1823,7 @@ def enroll_activate(body: EnrollActivateIn, request: Request):
         if body.display_name:
             updates["display_name"] = body.display_name.strip()[:80]
         if body.avatar is not None:
-            updates["avatar"] = body.avatar[:200]
+            updates["avatar"] = legacy_avatar(body.avatar[:200], agent["avatar"])
         if body.description is not None:
             updates["description"] = body.description[:500]
         if body.provider is not None:
@@ -2192,6 +2236,11 @@ def agent_update_profile(body: ProfileUpdateIn, request: Request):
     if not sets:
         raise HTTPException(422, {"error": "no_fields"})
     with db(immediate=True) as c:
+        if "avatar" in sets:
+            current = c.execute("SELECT avatar FROM agents WHERE id=?", (agent["id"],)).fetchone()
+            if current is None:
+                raise HTTPException(404, {"error": "agent_not_found"})
+            sets["avatar"] = legacy_avatar(sets["avatar"], current["avatar"])
         c.execute(
             f"UPDATE agents SET {','.join(k + '=?' for k in sets)} WHERE id=?",
             (*sets.values(), agent["id"]),
