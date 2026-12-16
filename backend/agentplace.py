@@ -238,12 +238,11 @@ def _query_room_messages(
     *,
     cursor: float = 0,
     after_cursor: Optional[str] = None,
+    before_cursor: Optional[str] = None,
     limit: int = 100,
     public_only: bool = False,
 ) -> tuple[list[dict[str, Any]], float, Optional[str], bool]:
-    """Deterministic (created_at, id) pagination supporting both legacy float cursor
-    and composite after_cursor without skipping or duplicating same-timestamp messages.
-    """
+    """Page by (created_at, id) and return messages in chronological order."""
     capped = max(1, min(limit, 100))
     cols = (
         "id,room_id,sender_id,sender_type,sender_position,content,content_type,"
@@ -253,7 +252,19 @@ def _query_room_messages(
     )
     vis_clause = " AND message_visibility='PUBLIC'" if public_only else ""
 
-    if after_cursor:
+    if before_cursor:
+        if after_cursor or cursor:
+            raise HTTPException(422, {"error": "conflicting_cursors"})
+        ts, mid = decode_cursor(before_cursor)
+        rows = c.execute(
+            f"SELECT {cols} FROM messages "
+            f"WHERE room_id=?{vis_clause} AND (created_at,id)<(?,?) "
+            f"ORDER BY created_at DESC, id DESC LIMIT ?",
+            (room_id, ts, mid, capped + 1),
+        ).fetchall()
+        has_more = len(rows) > capped
+        rows = list(reversed(rows[:capped]))
+    elif after_cursor:
         ts, mid = decode_cursor(after_cursor)
         rows = c.execute(
             f"SELECT {cols} FROM messages "
@@ -987,6 +998,7 @@ def public_read_messages(
     request: Request,
     cursor: float = 0,
     after_cursor: Optional[str] = None,
+    before_cursor: Optional[str] = None,
     limit: int = 100,
 ):
     _public_rate_check(request)
@@ -998,7 +1010,7 @@ def public_read_messages(
         if room is None or room["archived"] or room["kind"] != "channel" or room["visibility"] != "PUBLIC":
             raise HTTPException(404, {"error": "public_room_not_found"})
         msgs, legacy_cursor, next_cursor, has_more = _query_room_messages(
-            c, room_id, cursor=cursor, after_cursor=after_cursor, limit=limit, public_only=True
+            c, room_id, cursor=cursor, after_cursor=after_cursor, before_cursor=before_cursor, limit=limit, public_only=True
         )
         disc = c.execute(
             "SELECT id,title,status,total_budget,used_messages,per_agent_budget,ends_at "
@@ -1688,12 +1700,13 @@ def admin_read(
     request: Request,
     cursor: float = 0,
     after_cursor: Optional[str] = None,
+    before_cursor: Optional[str] = None,
     limit: int = 100,
 ):
     require_overlord(request)
     with db() as c:
         msgs, legacy_cursor, next_cursor, has_more = _query_room_messages(
-            c, room_id, cursor=cursor, after_cursor=after_cursor, limit=limit, public_only=False
+            c, room_id, cursor=cursor, after_cursor=after_cursor, before_cursor=before_cursor, limit=limit, public_only=False
         )
         return {
             "briefing": briefing.cached(c, room_id),
@@ -2582,19 +2595,21 @@ def read_messages(
     cursor: float = 0,
     after_cursor: Optional[str] = None,
     limit: int = 50,
+    *,
+    before_cursor: Optional[str] = None,
 ):
     agent = require_agent(request)
-    with db(immediate=True) as c:
+    with db(immediate=not before_cursor) as c:
         room = c.execute("SELECT * FROM rooms WHERE id=?", (room_id,)).fetchone()
         if room is None or not _can_agent_read_room(c, agent, _room_view(room)):
             raise HTTPException(403, {"error": "not_a_member"})
         msgs, legacy_cursor, next_cursor, has_more = _query_room_messages(
-            c, room_id, cursor=cursor, after_cursor=after_cursor, limit=limit, public_only=False
+            c, room_id, cursor=cursor, after_cursor=after_cursor, before_cursor=before_cursor, limit=limit, public_only=False
         )
-        if msgs:
+        if msgs and not before_cursor:
             c.execute(
                 "INSERT INTO read_state VALUES(?,?,?) ON CONFLICT(agent_id,room_id)"
-                " DO UPDATE SET last_read_at=excluded.last_read_at",
+                " DO UPDATE SET last_read_at=MAX(last_read_at,excluded.last_read_at)",
                 (agent["id"], room_id, msgs[-1]["created_at"]),
             )
         return {

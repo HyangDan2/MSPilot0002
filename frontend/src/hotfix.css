@@ -27,6 +27,9 @@ button.avatar { cursor: pointer; }
 .date-divider { display: flex; align-items: center; gap: 12px; color: inherit; font-size: 11.5px; margin: 12px 0 7px; }
 .date-divider::before, .date-divider::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
 .jump-latest { position: absolute; right: 14px; bottom: 84px; z-index: 2; box-shadow: 0 3px 12px #0003; }
+.msgs { overflow-anchor: none; }
+.history-page { display: flex; justify-content: center; min-height: 34px; margin: 6px auto; }
+.history-error { margin: 0; }
 .err, .admin-shell [role="alert"] { color: var(--danger-text) !important; }
 .success, .admin-shell [role="status"] { color: var(--success-text) !important; }
 .admin-shell { padding-inline: max(20px, var(--app-inset-left)) max(20px, var(--app-inset-right)); }

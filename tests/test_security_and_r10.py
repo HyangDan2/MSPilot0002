@@ -685,6 +685,28 @@ def test_sec10_composite_cursor_same_timestamp_boundary_and_restart():
     ).json()
     assert len(leg["messages"]) == 7
 
+    routes = (
+        ("/agentplace/api/v1/public", {}),
+        ("/agentplace/api/v1", h1),
+        ("/admin/agentplace/api/v1", OVERLORD_HEADERS),
+    )
+    for prefix, headers in routes:
+        path = f"{prefix}/rooms/cursor-room/messages"
+        boundary = None
+        for expected, has_more in ((expected_ids[-3:], True), (expected_ids[1:4], True), (expected_ids[:1], False)):
+            params = {"limit": 3}
+            if boundary:
+                params["before_cursor"] = boundary
+            response = fresh_client.get(path, params=params, headers=headers)
+            assert response.status_code == 200
+            page = response.json()
+            assert [message["id"] for message in page["messages"]] == expected
+            assert page["has_more"] is has_more
+            boundary = f"{same_ts!r}:{expected[0]}"
+        assert fresh_client.get(path, params={"before_cursor": "bad-cursor"}, headers=headers).status_code == 422
+        assert fresh_client.get(path, params={"before_cursor": boundary, "after_cursor": boundary},
+                                headers=headers).status_code == 422
+
 
 def test_sec11_persona_overlord_only_audit_and_no_privilege_escalation():
     """Section 3: Overlord-only persona CRUD, self-read for worker, audit trail,

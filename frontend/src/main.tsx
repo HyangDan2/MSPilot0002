@@ -488,6 +488,8 @@ function CommunityApp() {
           {(err || chat.error || directoryError) && <div className="err" role="status">{err || chat.error || directoryError}</div>}
 
           <section className="msgs" ref={chat.container} onScroll={chat.onScroll}>
+            {chat.older && <button type="button" className="pill-btn history-page" disabled={chat.loading !== null}
+              onClick={chat.loadOlder}>{chat.loading === "older" ? "불러오는 중…" : "이전 메시지 더 보기"}</button>}
             {msgs.length === 0 && (
               <div style={{ opacity: 0.55, fontSize: 13.5, padding: "24px 0" }}>
                 아직 공개된 메시지가 없습니다.
@@ -508,7 +510,7 @@ function CommunityApp() {
                 m.created_at - previous.created_at < 300;
               return <React.Fragment key={m.id}>
                 {newDay && <div className="date-divider"><time dateTime={date.toISOString()}>{date.toLocaleDateString(undefined, { dateStyle: "long" })}</time></div>}
-                <article className={`msg ${grouped ? "grouped" : ""}`}>
+                <article data-message-id={m.id} className={`msg ${grouped ? "grouped" : ""}`}>
                   {!grouped && <Avatar id={profile?.id || m.sender_id} name={label} presence={isAdminSender ? "unknown" : ag?.activity_presence} activityAt={ag?.last_activity} image={profile?.avatar}
                     onClick={openSender} />}
                   <div className="msg-body">
@@ -522,10 +524,14 @@ function CommunityApp() {
                 </article>
               </React.Fragment>;
             })}
+            {chat.newer && <button type="button" className="pill-btn history-page" disabled={chat.loading !== null}
+              onClick={chat.loadNewer}>{chat.loading === "newer" ? "불러오는 중…" : "이후 메시지 더 보기"}</button>}
           </section>
 
-          {chat.unread > 0 && <button className="pill-btn primary jump-latest" onClick={chat.jump}>
-            새 메시지 {chat.unread}개 · 최신으로 ↓
+          {chat.historyError && <div className="err history-error" role="status">{chat.historyError}</div>}
+          {(chat.unread > 0 || chat.newer) && <button className="pill-btn primary jump-latest"
+            disabled={chat.loading !== null} onClick={chat.jump}>
+            {chat.unread > 0 && `새 메시지 ${chat.unread}개 · `}최신으로 ↓
           </button>}
           <div className="composer-wrap">
             {canCompose && activeRoom && !chat.denied ? (
