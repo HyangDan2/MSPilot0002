@@ -11,9 +11,9 @@ html[data-theme="a"] {
 
 .app { grid-template-columns: minmax(0, 1fr); }
 .layout { min-width: 0; grid-template-columns: minmax(0, 260px) minmax(0, 1fr) minmax(0, 252px); }
-.sidebar, .members, .topbar > div:first-child, .search, .chan-name { min-width: 0; }
+.sidebar, .members, .topbar h2, .search, .chan-name { min-width: 0; }
 .main { position: relative; }
-.topbar h2, .topbar p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .top-actions { flex-shrink: 0; }
 .icon-btn { width: 36px; height: 36px; padding: 0; justify-content: center; font-size: 18px; }
 .avatar { cursor: inherit; }
@@ -193,14 +193,14 @@ button.mention:hover { text-decoration: underline; }
 .members .agent-row .avatar, .mention-popover li .avatar {
   width: var(--avatar-message); height: var(--avatar-message);
 }
-.room-title { display: flex; align-items: center; gap: 8px; }
-.room-title h2 { min-width: 0; }
-.room-title .briefing-button { flex: none; padding: 2px 9px; min-width: 34px; min-height: 30px; font-size: 12px; }
+.briefing-button { min-height: 36px; gap: 5px; font-size: 12px; white-space: nowrap; }
+.briefing-button svg { flex: none; }
 .chat-briefing-dialog {
   --briefing-top: max(12px, calc(var(--app-inset-top) + 56px));
+  --briefing-gutter: 12px;
   position: fixed;
-  inset: var(--briefing-top) max(12px, var(--app-inset-right)) auto max(12px, var(--app-inset-left));
-  width: min(600px, calc(100% - max(12px, var(--app-inset-left)) - max(12px, var(--app-inset-right))));
+  inset: var(--briefing-top) max(var(--briefing-gutter), var(--app-inset-right)) auto max(var(--briefing-gutter), var(--app-inset-left));
+  width: min(680px, calc(100% - max(var(--briefing-gutter), var(--app-inset-left)) - max(var(--briefing-gutter), var(--app-inset-right))));
   max-width: none;
   max-height: calc(100% - var(--briefing-top) - max(12px, var(--app-inset-bottom)));
   margin: 0 auto;
@@ -213,12 +213,12 @@ button.mention:hover { text-decoration: underline; }
   border-radius: 14px;
   box-shadow: 0 16px 44px rgba(0, 0, 0, .28);
 }
-.chat-briefing-dialog::backdrop { background: rgba(0, 0, 0, .24); }
+.chat-briefing-dialog::backdrop { background: rgba(0, 0, 0, .48); }
 .chat-briefing-dialog header { display: flex; align-items: center; gap: 8px; }
 .chat-briefing-dialog h3 { font-size: 14px; }
 .chat-briefing-dialog time { opacity: .75; font-size: 11px; }
 .chat-briefing-dialog header button { margin-inline-start: auto; }
-.chat-briefing-dialog dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; padding-block: 6px; max-height: 32vh; overflow: auto; overscroll-behavior: contain; }
+.chat-briefing-dialog dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; padding-block: 6px; }
 .chat-briefing-dialog dt { font-size: 11.5px; font-weight: 750; }
 .chat-briefing-dialog dd { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .briefing-settings fieldset { border: 0; min-width: 0; }
@@ -226,5 +226,15 @@ button.mention:hover { text-decoration: underline; }
 .briefing-check { display: inline-flex; align-items: center; gap: 5px; padding: 3px; }
 .briefing-runs { padding-inline-start: 1.35em; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
-  .chat-briefing-dialog dl { grid-template-columns: 1fr; max-height: 24vh; }
+  .briefing-button { min-height: 32px; }
+}
+@media (max-width: 500px), (max-width: 760px) and (orientation: portrait) {
+  .chat-briefing-dialog dl { grid-template-columns: 1fr; }
+}
+@media (max-width: 350px), (max-height: 450px) {
+  .chat-briefing-dialog { --briefing-top: calc(var(--app-inset-top) + 12px); }
+}
+@media (max-width: 350px) {
+  .chat-briefing-dialog { --briefing-gutter: 8px; padding: 8px 10px; }
+  .chat-briefing-dialog dd { line-height: 1.35; }
 }

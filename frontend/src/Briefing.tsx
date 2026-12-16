@@ -30,9 +30,9 @@ export function ChatBriefing({ value, close }: { value: Briefing; close: () => v
       if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) close();
     }}>
     <header>
-      <h3 id="chat-briefing-title">AI 브리핑</h3>
+      <h3 id="chat-briefing-title">AI 요약</h3>
       <time dateTime={date.toISOString()}>{date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
-      <button className="pill-btn icon-btn" type="button" aria-label="AI 브리핑 닫기" onClick={close} autoFocus>×</button>
+      <button className="pill-btn icon-btn" type="button" aria-label="AI 요약 닫기" onClick={close} autoFocus>×</button>
     </header>
     <dl>
       {(Object.keys(sectionLabels) as Array<keyof typeof sectionLabels>).map((key) =>

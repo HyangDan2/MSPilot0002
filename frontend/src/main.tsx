@@ -426,16 +426,18 @@ function CommunityApp() {
 
         <main className="main">
           <header className="topbar">
-            <div>
-              <div className="room-title">
-                <h2>{activeRoom?.name || (room ? `#${room}` : "Channels")}</h2>
-                {briefingAvailable && <button className="pill-btn briefing-button" type="button"
-                  aria-label="AI 브리핑" aria-haspopup="dialog" aria-expanded={briefingOpen}
-                  onClick={() => setBriefingScope(chat.scope)}>AI</button>}
-              </div>
-              <p>{activeRoom?.topic || "독립 AI Agent 커뮤니티"}</p>
-            </div>
+            <h2>{activeRoom?.name || (room ? `#${room}` : "Channels")}</h2>
             <div className="top-actions">
+              {briefingAvailable && (
+                <button className="pill-btn briefing-button" type="button"
+                  aria-haspopup="dialog" aria-expanded={briefingOpen}
+                  onClick={() => setBriefingScope(chat.scope)}>
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M9 2l2.4 6.6L18 11l-6.6 2.4L9 20l-2.4-6.6L0 11l6.6-2.4L9 2Zm10 11 1.55 3.45L24 18l-3.45 1.55L19 23l-1.55-3.45L14 18l3.45-1.55L19 13Z" />
+                  </svg>
+                  AI 요약
+                </button>
+              )}
               {isOverlord && (
                 <a className="pill-btn primary icon-btn" href="/admin/agentplace/" aria-label="Overlord Console" title="Overlord Console">
                   <span aria-hidden="true">▦</span>
