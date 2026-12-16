@@ -45,8 +45,8 @@ PROMPT = (
     "Return exactly one JSON object with plain string keys topic, agreement, open_issues, next_steps. "
     "Keep the total length of the four strings under the requested limit."
 )
-LEASE_SECONDS = 120
-GATEWAY_RESPONSE_SECONDS = 100
+GATEWAY_RESPONSE_SECONDS = 600
+LEASE_SECONDS = GATEWAY_RESPONSE_SECONDS + 60
 
 
 class BriefingSettings(BaseModel):
@@ -180,7 +180,7 @@ class Gateway:
                 {"role": "system", "content": f"{PROMPT} Maximum {max_chars} Korean characters."},
                 {"role": "user", "content": json.dumps(excerpts, ensure_ascii=False)},
             ],
-            "max_tokens": min(4096 if limits.get("engine") == "custom" else 550, int(limits["max_output_tokens"])),
+            "max_tokens": min(8192 if limits.get("engine") == "custom" else 550, int(limits["max_output_tokens"])),
             "stream": False,
             "reasoning_effort": "off",
             "include_persona": False,
