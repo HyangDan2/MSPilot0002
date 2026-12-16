@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import type { Briefing } from "./Briefing";
+
 export type Msg = {
   id: string;
   room_id: string;
@@ -31,8 +33,8 @@ export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-type RoomData = { scope: string; messages: Msg[]; pins: any[]; discussion: any; error: string; denied: boolean; unread: number };
-const emptyRoom = (scope: string): RoomData => ({ scope, messages: [], pins: [], discussion: null, error: "", denied: false, unread: 0 });
+type RoomData = { scope: string; messages: Msg[]; pins: any[]; discussion: any; briefing: Briefing | null; error: string; denied: boolean; unread: number };
+const emptyRoom = (scope: string): RoomData => ({ scope, messages: [], pins: [], discussion: null, briefing: null, error: "", denied: false, unread: 0 });
 
 export function useLiveChat(room: string, mode: ChatMode, identity: string, pane: string, refreshAuth: () => void) {
   const scope = JSON.stringify([room, mode, identity]);
@@ -127,7 +129,7 @@ export function useLiveChat(room: string, mode: ChatMode, identity: string, pane
         if (!active()) return;
         denied = false;
         append(result.messages || [], true, newDuringFetch);
-        patch({ discussion: result.discussion || null, error: "", denied: false });
+        patch({ discussion: result.discussion || null, briefing: result.briefing || null, error: "", denied: false });
         if (mode === "agent" && !socket && !connecting) void connect();
         const pinPath = mode === "public" ? path : "/agentplace/api/v1";
         const pinned = await api(pinPath + roomPath + "/pins", { signal: abort.signal });

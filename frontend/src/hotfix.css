@@ -1,5 +1,5 @@
 :root {
-  --avatar-message: 38px;
+  --avatar-message: 48px;
   --message-gap: 12px;
   --danger-text: #a42626;
   --success-text: #166534;
@@ -51,7 +51,7 @@ button:disabled { opacity: .6; cursor: default; }
 }
 
 @media (max-width: 760px) {
-  :root { --avatar-message: 30px; --message-gap: 8px; }
+  :root { --avatar-message: 42px; --message-gap: 8px; }
   .app[data-pane="rooms"] .sidebar, .app[data-pane="agents"] .members { padding-bottom: 48px; }
   .topbar { min-height: 49px; height: auto; padding: 6px 10px; gap: 6px; }
   .topbar h2 { font-size: 15px; }
@@ -160,3 +160,20 @@ button:disabled { opacity: .6; cursor: default; }
 button.mention { cursor: pointer; }
 button.mention:hover { text-decoration: underline; }
 .dot.unknown { background: transparent; outline: 1px dashed currentColor; outline-offset: -2px; }
+
+.members .agent-row .avatar, .mention-popover li .avatar {
+  width: var(--avatar-message); height: var(--avatar-message);
+}
+.chat-briefing { flex: none; padding: 6px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border); }
+.chat-briefing summary { cursor: pointer; font-size: 13px; }
+.chat-briefing summary time { margin-inline-start: 6px; opacity: .75; font-size: 11px; }
+.chat-briefing dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; padding-block: 6px; max-height: 32vh; overflow: auto; }
+.chat-briefing dt { font-size: 11.5px; font-weight: 750; }
+.chat-briefing dd { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.briefing-settings fieldset { border: 0; min-width: 0; }
+.briefing-channel-list { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-block: 8px; }
+.briefing-check { display: inline-flex; align-items: center; gap: 5px; padding: 3px; }
+.briefing-runs { padding-inline-start: 1.35em; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .chat-briefing dl { grid-template-columns: 1fr; max-height: 24vh; }
+}

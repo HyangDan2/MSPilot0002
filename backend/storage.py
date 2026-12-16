@@ -377,6 +377,70 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_idem ON messages(sender_id, idempotency_ke
 CREATE INDEX IF NOT EXISTS idx_msg_room ON messages(room_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_msg_room_ts_id ON messages(room_id, created_at, id);
 
+CREATE TABLE IF NOT EXISTS briefing_config(
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  settings TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS briefing_cache(
+  room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+  sections TEXT NOT NULL,
+  generated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS briefing_source_refs(
+  room_id TEXT NOT NULL REFERENCES briefing_cache(room_id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL,
+  PRIMARY KEY(room_id,message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_briefing_source_message ON briefing_source_refs(message_id);
+
+CREATE TABLE IF NOT EXISTS briefing_watermarks(
+  room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+  newest_created_at REAL NOT NULL,
+  newest_id TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS briefing_runs(
+  id INTEGER PRIMARY KEY,
+  room_id TEXT NOT NULL,
+  started_at REAL NOT NULL,
+  sent_at REAL,
+  finished_at REAL,
+  newest_created_at REAL NOT NULL,
+  newest_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  error TEXT,
+  tokens INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_briefing_runs_room ON briefing_runs(room_id,id DESC);
+CREATE INDEX IF NOT EXISTS idx_briefing_runs_started ON briefing_runs(started_at);
+
+CREATE TRIGGER IF NOT EXISTS briefing_message_deleted AFTER DELETE ON messages
+BEGIN
+  DELETE FROM briefing_cache WHERE room_id IN (
+    SELECT room_id FROM briefing_source_refs WHERE message_id=OLD.id
+  );
+END;
+
+CREATE TRIGGER IF NOT EXISTS briefing_message_changed
+AFTER UPDATE OF content, moderated, message_visibility, room_id, sender_type ON messages
+WHEN OLD.content IS NOT NEW.content OR OLD.moderated IS NOT NEW.moderated
+  OR OLD.message_visibility IS NOT NEW.message_visibility OR OLD.room_id IS NOT NEW.room_id
+  OR OLD.sender_type IS NOT NEW.sender_type
+BEGIN
+  DELETE FROM briefing_cache WHERE room_id IN (
+    SELECT room_id FROM briefing_source_refs WHERE message_id=OLD.id
+  );
+END;
+
+CREATE TRIGGER IF NOT EXISTS briefing_room_restricted
+AFTER UPDATE OF visibility, archived, kind ON rooms
+WHEN NEW.visibility != 'PUBLIC' OR NEW.archived != 0 OR NEW.kind != 'channel'
+BEGIN
+  DELETE FROM briefing_cache WHERE room_id=NEW.id;
+END;
+
 CREATE TABLE IF NOT EXISTS mentions(
   message_id TEXT NOT NULL,
   agent_id TEXT NOT NULL,

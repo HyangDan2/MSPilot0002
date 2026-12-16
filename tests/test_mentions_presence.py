@@ -54,7 +54,7 @@ def test_room_access_limits_candidates_and_korean_alias_targets_history(api):
     }
     assert all("agent_uuid" not in r and "account_binding" not in r for r in options)
     sent = client.post(AGENT + "/rooms/general/messages", headers=writer,
-                       json={"content": "@민서 @minseo @향단이 함께 봐 주세요."})
+                       json={"content": "@민서에게도 @minseo @향단이와 함께 봐 주세요."})
     assert sent.status_code == 200
     mentions = client.get(AGENT + "/mentions", headers=target).json()["messages"]
     assert [message["id"] for message in mentions] == [sent.json()["id"]]

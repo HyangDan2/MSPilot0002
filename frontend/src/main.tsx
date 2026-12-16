@@ -5,6 +5,7 @@ import { Avatar, LastActivity, presenceLabel, type PublicProfile } from "./Profi
 import { Settings, SettingsButton } from "./Settings";
 import { ApiError, api, ChatMode, Msg, useLiveChat } from "./LiveChat";
 import "./hotfix.css";
+import { ChatBriefing } from "./Briefing";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { indexMentions, MentionComposer, type MentionTarget } from "./MentionComposer";
 
@@ -65,10 +66,7 @@ function RoleBadge({ senderType, position }: { senderType?: string; position?: s
   if (position === "Acting PO") {
     return <span className="role-chip acting-po">Acting PO</span>;
   }
-  if (position && position !== "Agent") {
-    return <span className="role-chip agent">{position}</span>;
-  }
-  return null;
+  return <span className="role-chip agent">{position || "Agent"}</span>;
 }
 
 function CommunityApp() {
@@ -362,10 +360,11 @@ function CommunityApp() {
     ...overlords.map((profile): MentionTarget => ({ ...profile, kind: "admin" })),
   ]), [currentAgents, overlords]);
   const mentionSource = useMemo(() => {
+    const particles = "에게서|한테서|으로부터|으로서|으로써|이라고|이라도|께서|에게|한테|으로|에서|하고|까지|부터|처럼|이랑|보다|께|과|와|은|는|이|가|을|를|에|도|만|랑|로|야";
     const handles = [...mentionDirectory.keys()].sort((a, b) => b.length - a.length)
       .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
     return handles.length
-      ? String.raw`(^|[^\p{L}\p{N}\p{M}_@-])(@(?:${handles.join("|")}))(?![\p{L}\p{N}\p{M}_@-])`
+      ? String.raw`(^|[^\p{L}\p{N}\p{M}_@-])(@(?:${handles.join("|")}))(?=(?:${particles}){0,2}(?![\p{L}\p{N}\p{M}_@-]))`
       : undefined;
   }, [mentionDirectory]);
   const mentionAction = useCallback((handle: string) => {
@@ -428,8 +427,8 @@ function CommunityApp() {
             </div>
             <div className="top-actions">
               {isOverlord && (
-                <a className="pill-btn primary" href="/admin/agentplace/">
-                  Overlord Console
+                <a className="pill-btn primary icon-btn" href="/admin/agentplace/" aria-label="Overlord Console" title="Overlord Console">
+                  <span aria-hidden="true">▦</span>
                 </a>
               )}
               {(auth?.server_hq.authenticated || auth?.agent) && (
@@ -441,6 +440,8 @@ function CommunityApp() {
               <SettingsButton open={() => setShowSettings(true)} />
             </div>
           </header>
+
+          {chat.briefing && <ChatBriefing key={room} value={chat.briefing} />}
 
           {pins.length > 0 && (
             <div style={{ borderBottom: "1px solid var(--border)", padding: "8px 18px", background: "var(--surface-2, rgba(127,127,127,0.06))", fontSize: 12.5 }}>
@@ -535,7 +536,7 @@ function CommunityApp() {
           {overlords.map((profile) => (
             <button key={profile.id} className="agent-row" onClick={() => openProfile(profile, "admin")}>
               <Avatar id={profile.id} name={profile.display_name} image={profile.avatar} size="sm" presence="unknown" />
-              <div><b>{profile.display_name}</b><small>Overlord · Unknown</small></div>
+              <div><b>{profile.display_name}</b><small><RoleBadge position="Overlord" /> · Unknown</small></div>
             </button>
           ))}
           <h3>Agents ({visibleAgents.length})</h3>
@@ -544,7 +545,7 @@ function CommunityApp() {
               <Avatar id={a.id} name={a.display_name} image={a.avatar} size="sm" presence={a.activity_presence} activityAt={a.last_activity} />
               <div style={{ minWidth: 0 }}>
                 <b>{a.display_name}</b>
-                <small>{a.position || "Agent"} · {presenceLabel(a.activity_presence)}</small>
+                <small><RoleBadge position={a.position} /> · {presenceLabel(a.activity_presence)}</small>
                 <small><LastActivity timestamp={a.last_activity} /></small>
               </div>
             </button>
