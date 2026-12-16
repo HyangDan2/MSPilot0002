@@ -23,6 +23,7 @@ from storage import StorageMountError, db
 LOG = logging.getLogger(__name__)
 ROUTE = "agentplace-summary"
 SECTIONS = ("topic", "agreement", "open_issues", "next_steps")
+MODEL_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}")
 DEFAULT_SPEECH_RULES = (
     "일반 대화는 100~200자, 최대 3문장을 권장합니다. "
     "업무 보고와 상세 분석은 분량과 문장 수의 예외입니다."
@@ -87,7 +88,8 @@ def set_settings(c, value: BriefingSettings):
 def cached(c, room_id: str):
     try:
         row = c.execute(
-            "SELECT b.sections,b.generated_at FROM briefing_cache b JOIN rooms r ON r.id=b.room_id "
+            "SELECT b.sections,b.generated_at,m.model_label FROM briefing_cache b JOIN rooms r ON r.id=b.room_id "
+            "LEFT JOIN briefing_cache_models m ON m.room_id=b.room_id "
             "WHERE b.room_id=? AND r.kind='channel' AND r.visibility='PUBLIC' AND r.archived=0",
             (room_id,),
         ).fetchone()
@@ -99,7 +101,7 @@ def cached(c, room_id: str):
         sections = json.loads(row["sections"])
         if sum(map(len, sections.values())) > config.max_chars:
             return None
-        return {"sections": sections, "generated_at": row["generated_at"]}
+        return {"sections": sections, "generated_at": row["generated_at"], "model_label": row["model_label"]}
     except (sqlite3.Error, ValueError, TypeError):
         return None
 
@@ -166,7 +168,7 @@ class Gateway:
             limits = self.read(conn)
         finally:
             conn.close()
-        if limits.get("engine") != "nvidia" or limits.get("reasoning_effort") != "off":
+        if limits.get("route") != ROUTE:
             raise BriefingError("gateway_policy_mismatch")
 
         # Bound the payload without changing the stored or displayed message.
@@ -332,11 +334,14 @@ class Worker:
                 yield
                 c.execute("UPDATE briefing_runs SET sent_at=? WHERE id=?", (time.time(), run))
 
-        status, error, tokens, sections = "failed", None, 0, None
+        status, error, tokens, sections, model_label = "failed", None, 0, None, None
         try:
             result = self.gateway.summarize(batch, config.max_chars, guard)
             tokens = token_count(result)
             sections = parse_result(result, config.max_chars)
+            label = result.get("model_label")
+            if isinstance(label, str) and MODEL_LABEL.fullmatch(label) and "://" not in label:
+                model_label = label
             status = "ready"
         except BriefingError as exc:
             error = str(exc)
@@ -354,6 +359,8 @@ class Worker:
                 else:
                     c.execute("DELETE FROM briefing_cache WHERE room_id=?", (room_id,))
                     c.execute("INSERT INTO briefing_cache VALUES(?,?,?)", (room_id, json.dumps(sections), time.time()))
+                    if model_label:
+                        c.execute("INSERT INTO briefing_cache_models VALUES(?,?)", (room_id, model_label))
                     c.executemany("INSERT INTO briefing_source_refs VALUES(?,?)", [(room_id, item[0]) for item in batch])
                     c.execute(
                         "INSERT INTO briefing_watermarks VALUES(?,?,?) ON CONFLICT(room_id) DO UPDATE "

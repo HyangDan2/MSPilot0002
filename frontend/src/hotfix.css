@@ -220,7 +220,9 @@ button.mention:hover { text-decoration: underline; }
 .chat-briefing-dialog header { display: flex; align-items: center; gap: 8px; }
 .chat-briefing-dialog h3 { font-size: 14px; }
 .chat-briefing-dialog time { opacity: .75; font-size: 11px; }
-.chat-briefing-dialog header button { margin-inline-start: auto; }
+.chat-briefing-dialog h3, .chat-briefing-dialog time { flex: none; }
+.chat-briefing-dialog header button { flex: none; margin-inline-start: auto; }
+.briefing-model { min-width: 0; overflow-wrap: anywhere; font-size: 11px; opacity: .75; }
 .chat-briefing-dialog dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; padding-block: 6px; }
 .chat-briefing-dialog dt { font-size: 11.5px; font-weight: 750; }
 .chat-briefing-dialog dd { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }

@@ -8,7 +8,11 @@ const sectionLabels = {
   next_steps: "다음 논의 방향",
 } as const;
 
-export type Briefing = { sections: Record<keyof typeof sectionLabels, string>; generated_at: number };
+export type Briefing = {
+  sections: Record<keyof typeof sectionLabels, string>;
+  generated_at: number;
+  model_label?: string | null;
+};
 
 export function ChatBriefing({ value, close }: { value: Briefing; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -32,6 +36,7 @@ export function ChatBriefing({ value, close }: { value: Briefing; close: () => v
     <header>
       <h3 id="chat-briefing-title">AI 요약</h3>
       <time dateTime={date.toISOString()}>{date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
+      {value.model_label && <span className="briefing-model">{value.model_label}</span>}
       <button className="pill-btn icon-btn" type="button" aria-label="AI 요약 닫기" onClick={close} autoFocus>×</button>
     </header>
     <dl>

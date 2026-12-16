@@ -388,6 +388,11 @@ CREATE TABLE IF NOT EXISTS briefing_cache(
   generated_at REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS briefing_cache_models(
+  room_id TEXT PRIMARY KEY REFERENCES briefing_cache(room_id) ON DELETE CASCADE,
+  model_label TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS briefing_source_refs(
   room_id TEXT NOT NULL REFERENCES briefing_cache(room_id) ON DELETE CASCADE,
   message_id TEXT NOT NULL,

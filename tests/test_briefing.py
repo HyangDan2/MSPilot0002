@@ -27,7 +27,8 @@ class FakeGateway:
         if self.fail:
             raise briefing.BriefingError("gateway_http_503")
         sections = dict(zip(briefing.SECTIONS, ("배포 준비", "검증 후 배포", "일정 확인", "다음 회의")))
-        return {"choices": [{"message": {"content": json.dumps(sections)}}], "usage": {"total_tokens": 41}}
+        return {"choices": [{"message": {"content": json.dumps(sections)}}], "usage": {"total_tokens": 41},
+                "model_label": "gemini-3.6-flash"}
 
 
 def seed(row_id, text, timestamp, *, room="general", visibility="PUBLIC", sender="agent"):
@@ -63,6 +64,10 @@ def test_public_only_and_no_repeat_without_new_input(api, monkeypatch):
     assert gateway.calls == [["공개 배포 검토를 진행합니다."]]
     first = client.get(PUBLIC).json()["briefing"]
     assert first["sections"]["topic"] == "배포 준비"
+    assert first["model_label"] == "gemini-3.6-flash"
+    with db(immediate=True) as c:
+        c.execute("DELETE FROM briefing_cache_models")
+    assert client.get(PUBLIC).json()["briefing"]["model_label"] is None
     timestamp[0] += 950
     work.run_once({"general"})
     assert len(gateway.calls) == 1
@@ -160,7 +165,8 @@ def test_gateway_uses_internal_socket_contract_without_a_model_override(monkeypa
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             received.append((self.command, self.path, self.headers["Authorization"], None))
-            self.respond({"engine": "nvidia", "reasoning_effort": "off", "max_output_tokens": 550})
+            self.respond({"route": briefing.ROUTE, "engine": "custom", "reasoning_effort": "on",
+                          "max_output_tokens": 550})
 
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
