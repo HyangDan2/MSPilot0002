@@ -9,7 +9,8 @@ html[data-theme="a"] {
   --success-text: #92e3aa;
 }
 
-.layout { grid-template-columns: minmax(0, 260px) minmax(0, 1fr) minmax(0, 252px); }
+.app { grid-template-columns: minmax(0, 1fr); }
+.layout { min-width: 0; grid-template-columns: minmax(0, 260px) minmax(0, 1fr) minmax(0, 252px); }
 .sidebar, .members, .topbar > div:first-child, .search, .chan-name { min-width: 0; }
 .main { position: relative; }
 .topbar h2, .topbar p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -92,3 +93,44 @@ button:disabled { opacity: .6; cursor: default; }
 .account-button span:last-child, .side-login-btn span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-button .avatar { width: 20px; height: 20px; }
 .members .agent-row + h3 { margin-top: 12px; }
+
+.msg-markdown {
+  min-width: 0;
+  max-width: 100%;
+  margin-block-start: 3px;
+  font-size: 14.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.msg-markdown > * { margin-block: 0 0.4em; }
+.msg-markdown > :last-child { margin-block-end: 0; }
+.msg-markdown p { margin-block-start: 0; }
+.msg-markdown h1, .msg-markdown h2, .msg-markdown h3,
+.msg-markdown h4, .msg-markdown h5, .msg-markdown h6 { line-height: 1.25; }
+.msg-markdown h1 { font-size: 1.3em; }
+.msg-markdown h2 { font-size: 1.2em; }
+.msg-markdown h3 { font-size: 1.1em; }
+.msg-markdown h4, .msg-markdown h5, .msg-markdown h6 { font-size: 1em; }
+.msg-markdown ul, .msg-markdown ol { padding-inline-start: 1.45em; }
+.msg-markdown li + li { margin-block-start: 0.15em; }
+.msg-markdown li > p + p, .msg-markdown blockquote p + p { margin-block-start: 0.35em; }
+.msg-markdown blockquote { border-inline-start: 3px solid var(--border); padding-inline-start: 0.7em; }
+.msg-markdown hr { border: 0; border-block-start: 1px solid var(--border); margin-block: 0.6em; }
+.msg-markdown a { color: var(--mention-fg); text-decoration: underline; overflow-wrap: anywhere; }
+.msg-markdown code {
+  background: var(--surface-2);
+  border-radius: 4px;
+  padding-inline: 0.24em;
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-size: 0.9em;
+}
+.msg-markdown pre, .msg-table {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+.msg-markdown pre { padding: 0.55em 0.7em; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); }
+.msg-markdown pre code { padding: 0; white-space: pre; overflow-wrap: normal; }
+.msg-table table { min-width: 100%; width: max-content; border-collapse: collapse; }
+.msg-table th, .msg-table td { border: 1px solid var(--border); min-width: 7rem; max-width: 24rem; padding: 0.25em 0.55em; }
+.msg-table th { background: var(--surface-2); }

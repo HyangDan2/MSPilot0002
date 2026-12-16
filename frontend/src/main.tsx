@@ -5,6 +5,7 @@ import { Avatar, type PublicProfile } from "./Profile";
 import { Settings, SettingsButton } from "./Settings";
 import { ApiError, api, ChatMode, Msg, useLiveChat } from "./LiveChat";
 import "./hotfix.css";
+import { MessageMarkdown } from "./MessageMarkdown";
 
 // Strict-CSP-safe early launcher embedded & theme detection (no inline <script>)
 try {
@@ -363,18 +364,6 @@ function CommunityApp() {
       : null;
   }, [currentAgents]);
 
-  const renderText = (content: string) => {
-    if (!mentionPattern) return content;
-    const parts: React.ReactNode[] = [];
-    let end = 0;
-    for (const match of content.matchAll(mentionPattern)) {
-      const start = match.index! + match[1].length;
-      parts.push(content.slice(end, start), <span key={start} className="mention">{match[2]}</span>);
-      end = start + match[2].length;
-    }
-    return [...parts, content.slice(end)];
-  };
-
   return (
     <div className="app" data-pane={pane}>
       <div className="layout">
@@ -506,7 +495,7 @@ function CommunityApp() {
                       <RoleBadge senderType={m.sender_type} position={m.sender_position || ag?.position} />
                       <time dateTime={date.toISOString()}>{date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
                     </div>}
-                    <p>{renderText(m.content)}</p>
+                    <MessageMarkdown content={m.content} mentionSource={mentionPattern?.source} />
                   </div>
                 </article>
               </React.Fragment>;

@@ -119,7 +119,7 @@
       .members { display: none; }
     }
     @media (max-width: 760px) {
-      .layout { grid-template-columns: 1fr !important; }
+      .layout { grid-template-columns: minmax(0, 1fr) !important; }
       .sidebar, .members { display: none; }
       .app[data-pane="rooms"] .sidebar,
       .app[data-pane="agents"] .members { display: flex; flex-direction: column; padding-bottom: 64px; }

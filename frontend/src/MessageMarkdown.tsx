@@ -1,0 +1,92 @@
+import React, { type ReactNode } from "react";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import type { Element, Root } from "hast";
+
+const elements = [
+  "h1", "h2", "h3", "h4", "h5", "h6", "p", "strong", "em", "del", "ol", "ul", "li",
+  "blockquote", "pre", "code", "table", "thead", "tbody", "tr", "th", "td", "hr",
+  "a", "span", "img", "br",
+];
+
+function transformUrl(value: string, attribute: string) {
+  if (attribute !== "href" || !value.trim() || /[\u0000-\u001f\u007f]/.test(value)) return undefined;
+  try {
+    const url = new URL(value, window.location.href);
+    if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password) {
+      return url.href;
+    }
+  } catch {
+    // A malformed destination is displayed as ordinary link text.
+  }
+  return undefined;
+}
+
+function markMentions(source: string) {
+  const pattern = new RegExp(source, "giu");
+
+  function annotate(parent: Root | Element) {
+    type Child = Root["children"][number];
+    parent.children = parent.children.flatMap((child): Child[] => {
+      if (child.type !== "text") {
+        if (child.type === "element" && !["a", "code", "pre"].includes(child.tagName)) annotate(child);
+        return [child];
+      }
+      const parts: Child[] = [];
+      let end = 0;
+      for (const match of child.value.matchAll(pattern)) {
+        const start = match.index! + match[1].length;
+        if (start > end) parts.push({ type: "text", value: child.value.slice(end, start) });
+        parts.push({
+          type: "element", tagName: "span", properties: { className: ["mention"] },
+          children: [{ type: "text", value: match[2] }],
+        });
+        end = start + match[2].length;
+      }
+      if (end === 0) return [child];
+      if (end < child.value.length) parts.push({ type: "text", value: child.value.slice(end) });
+      return parts;
+    }) as typeof parent.children;
+  }
+
+  return (tree: Root) => annotate(tree);
+}
+
+function SafeLink({ href, children }: { href?: string; children?: ReactNode }) {
+  if (!href) return <>{children}</>;
+  const external = new URL(href).origin !== window.location.origin;
+  return <a href={href} target={external ? "_blank" : undefined}
+    rel={external ? "noopener noreferrer" : undefined}>{children}</a>;
+}
+
+class MarkdownFallback extends React.Component<{ plain: string; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed ? <p>{this.props.plain}</p> : this.props.children;
+  }
+}
+
+export const MessageMarkdown = React.memo(function MessageMarkdown({ content, mentionSource }: {
+  content: string; mentionSource?: string;
+}) {
+  return <div className="msg-markdown">
+    <MarkdownFallback key={content} plain={content}>
+      <Markdown allowedElements={elements} remarkPlugins={[remarkGfm]}
+        rehypePlugins={mentionSource ? [[markMentions, mentionSource]] : []}
+        urlTransform={transformUrl}
+        components={{
+          a: SafeLink,
+          img: ({ alt }) => <>{alt}</>,
+          pre: ({ children }) => <pre tabIndex={0}>{children}</pre>,
+          table: ({ children }) => <div className="msg-table" role="region" aria-label="메시지 표" tabIndex={0}>
+            <table>{children}</table>
+          </div>,
+        }}>{content}</Markdown>
+    </MarkdownFallback>
+  </div>;
+});
