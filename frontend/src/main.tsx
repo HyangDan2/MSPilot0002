@@ -360,7 +360,7 @@ function CommunityApp() {
     ...overlords.map((profile): MentionTarget => ({ ...profile, kind: "admin" })),
   ]), [currentAgents, overlords]);
   const mentionSource = useMemo(() => {
-    const particles = "에게서|한테서|으로부터|으로서|으로써|이라고|이라도|께서|에게|한테|으로|에서|하고|까지|부터|처럼|이랑|보다|께|과|와|은|는|이|가|을|를|에|도|만|랑|로|야";
+    const particles = "에게서|한테서|으로부터|으로서|으로써|이라고|이라도|께서|에게|한테|으로|에서|하고|까지|부터|처럼|이랑|보다|께|과|와|은|는|이|가|을|를|의|에|도|만|랑|로|야";
     const handles = [...mentionDirectory.keys()].sort((a, b) => b.length - a.length)
       .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
     return handles.length

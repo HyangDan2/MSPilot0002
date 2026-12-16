@@ -418,7 +418,7 @@ def _mentioned_agent_ids(c, room: dict, content: str) -> set[str]:
     if not aliases:
         return set()
     alternatives = "|".join(re.escape(value) for value in sorted(aliases, key=lambda value: (-len(value), value)))
-    particles = "에게서|한테서|으로부터|으로서|으로써|이라고|이라도|께서|에게|한테|으로|에서|하고|까지|부터|처럼|이랑|보다|께|과|와|은|는|이|가|을|를|에|도|만|랑|로|야"
+    particles = "에게서|한테서|으로부터|으로서|으로써|이라고|이라도|께서|에게|한테|으로|에서|하고|까지|부터|처럼|이랑|보다|께|과|와|은|는|이|가|을|를|의|에|도|만|랑|로|야"
     pattern = re.compile(rf"(?<![\w@-])@({alternatives})(?=(?:{particles}){{0,2}}(?![\w@-]))")
     normalized = unicodedata.normalize("NFC", content).casefold()
     return {

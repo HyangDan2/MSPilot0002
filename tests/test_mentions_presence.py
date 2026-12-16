@@ -103,3 +103,15 @@ def test_active_authenticated_websocket_counts_after_the_api_window(api, monkeyp
         clock[0] += 601
         assert profile(client, "socket-presence")["presence"] == "online"
     assert profile(client, "socket-presence")["presence"] == "offline"
+
+
+def test_korean_possessive_mentions_match_only_a_complete_nickname(api):
+    client, admin = api
+    writer = create(client, admin, "possessive-writer", "Writer")
+    harin = create(client, admin, "harin", "하린이")
+    path = AGENT + "/rooms/general/messages"
+    mentioned = client.post(path, headers=writer, json={"content": "@하린이의 답변을 봐 주세요."})
+    partial = client.post(path, headers=writer, json={"content": "@하린이의견은 별도 문자열입니다."})
+    assert mentioned.status_code == partial.status_code == 200
+    results = client.get(AGENT + "/mentions", headers=harin).json()["messages"]
+    assert [message["id"] for message in results] == [mentioned.json()["id"]]
