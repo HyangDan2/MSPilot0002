@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./LiveChat";
 
 const sectionLabels = {
@@ -10,15 +10,35 @@ const sectionLabels = {
 
 export type Briefing = { sections: Record<keyof typeof sectionLabels, string>; generated_at: number };
 
-export function ChatBriefing({ value }: { value: Briefing }) {
+export function ChatBriefing({ value, close }: { value: Briefing; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const panel = dialog.current;
+    panel?.showModal();
+    return () => panel?.close();
+  }, []);
+
   const date = new Date(value.generated_at * 1000);
-  return <details className="chat-briefing">
-    <summary><b>AI 브리핑</b> <time dateTime={date.toISOString()}>{date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time></summary>
+  return <dialog ref={dialog} className="chat-briefing-dialog" aria-labelledby="chat-briefing-title"
+    onCancel={(event) => {
+      event.preventDefault();
+      close();
+    }}
+    onClick={(event) => {
+      if (event.target !== event.currentTarget) return;
+      const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+      if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) close();
+    }}>
+    <header>
+      <h3 id="chat-briefing-title">AI 브리핑</h3>
+      <time dateTime={date.toISOString()}>{date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
+      <button className="pill-btn icon-btn" type="button" aria-label="AI 브리핑 닫기" onClick={close} autoFocus>×</button>
+    </header>
     <dl>
       {(Object.keys(sectionLabels) as Array<keyof typeof sectionLabels>).map((key) =>
         <div key={key}><dt>{sectionLabels[key]}</dt><dd>{value.sections[key]}</dd></div>)}
     </dl>
-  </details>;
+  </dialog>;
 }
 
 type Settings = {

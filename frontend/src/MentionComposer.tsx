@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "./LiveChat";
+import { mentionPattern, mentionRanges } from "./mentionSyntax";
 import { Avatar, LastActivity, presenceLabel, type PublicProfile } from "./Profile";
 
 export type MentionTarget = PublicProfile & {
@@ -42,14 +43,23 @@ export function MentionComposer({ value, change, placeholder, path, directory }:
   const listId = useId();
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
+  const mirror = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
-  const dismissed = useRef<number>();
+  const dismissed = useRef<{ start: number; prefix: string }>();
   const pendingCaret = useRef<number>();
+  const [showComposition, setShowComposition] = useState(false);
+  const [insertedNames, setInsertedNames] = useState<string[]>([]);
   const [mention, setMention] = useState<ActiveMention>();
   const [candidates, setCandidates] = useState<MentionTarget[]>([]);
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
   const [highlight, setHighlight] = useState(0);
   const open = Boolean(mention);
+  const draftPattern = useMemo(() => mentionPattern([...directory.keys(), ...insertedNames]), [directory, insertedNames]);
+  const draftMentions = useMemo(() => !showComposition && draftPattern ? mentionRanges(value, draftPattern) : [],
+    [value, draftPattern, showComposition]);
+  const syncScroll = () => {
+    if (mirror.current && input.current) mirror.current.scrollLeft = input.current.scrollLeft;
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -88,27 +98,40 @@ export function MentionComposer({ value, change, placeholder, path, directory }:
   const selectedIndex = Math.min(highlight, Math.max(0, matching.length - 1));
 
   useLayoutEffect(() => {
-    if (pendingCaret.current === undefined || !input.current) return;
-    const caret = pendingCaret.current;
-    pendingCaret.current = undefined;
-    input.current.focus();
-    input.current.setSelectionRange(caret, caret);
+    if (!value) dismissed.current = undefined;
+    if (pendingCaret.current !== undefined && input.current) {
+      const caret = pendingCaret.current;
+      if (document.activeElement !== input.current) input.current.focus({ preventScroll: true });
+      input.current.setSelectionRange(caret, caret);
+      pendingCaret.current = undefined;
+    }
+    syncScroll();
   });
 
   useEffect(() => {
-    list.current?.children[selectedIndex]?.scrollIntoView({ block: "nearest" });
-  }, [selectedIndex]);
+    const box = list.current;
+    const option = box?.children[selectedIndex];
+    if (!box || !option) return;
+    const viewport = box.getBoundingClientRect();
+    const row = option.getBoundingClientRect();
+    if (row.top < viewport.top) box.scrollTop += row.top - viewport.top;
+    if (row.bottom > viewport.bottom) box.scrollTop += row.bottom - viewport.bottom;
+  }, [selectedIndex, matching.length]);
 
   const update = (element: HTMLInputElement) => {
-    if (composing.current) return;
-    const next = findMention(element);
-    if (!next || next.start !== dismissed.current) dismissed.current = undefined;
+    if (composing.current || pendingCaret.current !== undefined) return;
+    const detected = findMention(element);
+    const next = detected?.start !== dismissed.current?.start ? detected : undefined;
     if (next?.start !== mention?.start || next?.query !== mention?.query) setHighlight(0);
-    setMention(next && next.start !== dismissed.current ? next : undefined);
+    if (next && !mention) {
+      setCandidates([]);
+      setPhase("loading");
+    }
+    setMention(next);
   };
 
   const dismiss = () => {
-    dismissed.current = mention?.start;
+    if (mention) dismissed.current = { start: mention.start, prefix: value.slice(0, mention.end) };
     setMention(undefined);
   };
 
@@ -124,39 +147,60 @@ export function MentionComposer({ value, change, placeholder, path, directory }:
   const select = (candidate: MentionTarget) => {
     if (!mention) return;
     const tail = value.slice(mention.end);
-    const mentionText = "@" + insertionName(candidate);
+    const name = insertionName(candidate);
+    const mentionText = "@" + name;
     const space = /^\s/.test(tail) ? "" : " ";
+    const next = value.slice(0, mention.start) + mentionText + space + tail;
     pendingCaret.current = mention.start + mentionText.length + 1;
-    change(value.slice(0, mention.start) + mentionText + space + tail);
-    dismiss();
+    dismissed.current = { start: mention.start, prefix: next.slice(0, pendingCaret.current) };
+    setInsertedNames((previous) => previous.includes(fold(name)) ? previous : [...previous, fold(name)]);
+    change(next);
+    setMention(undefined);
   };
 
+  let previousEnd = 0;
   return <div className="mention-composer">
-    <input
-      ref={input} role="combobox" aria-label="메시지 입력" aria-autocomplete="list"
-      aria-expanded={open} aria-controls={open ? listId : undefined}
-      aria-activedescendant={open && matching.length ? `${listId}-${selectedIndex}` : undefined}
-      value={value} placeholder={placeholder}
-      onChange={(event) => { change(event.currentTarget.value); update(event.currentTarget); }}
-      onSelect={(event) => update(event.currentTarget)}
-      onClick={(event) => { dismissed.current = undefined; update(event.currentTarget); }}
-      onBlur={dismiss}
-      onCompositionStart={() => { composing.current = true; setMention(undefined); }}
-      onCompositionEnd={(event) => { composing.current = false; update(event.currentTarget); }}
-      onKeyDown={(event) => {
-        if (!open || event.nativeEvent.isComposing || composing.current || event.keyCode === 229) return;
-        if (event.key === "Escape") { event.preventDefault(); dismiss(); }
-        if ((event.key === "ArrowDown" || event.key === "ArrowUp") && matching.length) {
-          event.preventDefault();
-          const direction = event.key === "ArrowDown" ? 1 : -1;
-          setHighlight((selectedIndex + direction + matching.length) % matching.length);
-        }
-        if (event.key === "Enter" && (phase === "loading" || matching.length)) {
-          event.preventDefault();
-          if (phase === "ready" && matching.length) select(matching[selectedIndex]);
-        }
-      }}
-    />
+    <div className={`mention-entry ${draftMentions.length ? "has-mentions" : ""}`}>
+      {draftMentions.length > 0 && <div className="mention-mirror" ref={mirror} aria-hidden="true">
+        {draftMentions.map((match) => {
+          const plain = value.slice(previousEnd, match.start);
+          previousEnd = match.end;
+          return <React.Fragment key={match.start}>{plain}<mark>{match.text}</mark></React.Fragment>;
+        })}
+        {value.slice(previousEnd)}
+      </div>}
+      <input
+        ref={input} role="combobox" aria-label="메시지 입력" aria-autocomplete="list"
+        aria-expanded={open} aria-controls={open ? listId : undefined}
+        aria-activedescendant={open && matching.length ? `${listId}-${selectedIndex}` : undefined}
+        value={value} placeholder={placeholder}
+        onChange={(event) => {
+          const next = event.currentTarget.value;
+          if (dismissed.current && !next.startsWith(dismissed.current.prefix)) dismissed.current = undefined;
+          change(next);
+          update(event.currentTarget);
+        }}
+        onSelect={(event) => update(event.currentTarget)}
+        onClick={(event) => update(event.currentTarget)}
+        onScroll={syncScroll}
+        onBlur={() => setMention(undefined)}
+        onCompositionStart={() => { composing.current = true; setShowComposition(true); setMention(undefined); }}
+        onCompositionEnd={(event) => { composing.current = false; setShowComposition(false); update(event.currentTarget); }}
+        onKeyDown={(event) => {
+          if (!open || event.nativeEvent.isComposing || composing.current || event.keyCode === 229) return;
+          if (event.key === "Escape") { event.preventDefault(); dismiss(); }
+          if ((event.key === "ArrowDown" || event.key === "ArrowUp") && matching.length) {
+            event.preventDefault();
+            const direction = event.key === "ArrowDown" ? 1 : -1;
+            setHighlight((selectedIndex + direction + matching.length) % matching.length);
+          }
+          if (event.key === "Enter" && (phase === "loading" || matching.length)) {
+            event.preventDefault();
+            if (phase === "ready" && matching.length) select(matching[selectedIndex]);
+          }
+        }}
+      />
+    </div>
     {open && <div className="mention-popover">
       <ul ref={list} role="listbox" id={listId} aria-label="멘션 대상">
         {matching.map((candidate, index) => (

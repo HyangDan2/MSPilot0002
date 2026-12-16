@@ -2,6 +2,7 @@ import React, { type ReactNode } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Element, Root } from "hast";
+import { mentionRanges } from "./mentionSyntax";
 
 const elements = [
   "h1", "h2", "h3", "h4", "h5", "h6", "p", "strong", "em", "del", "ol", "ul", "li",
@@ -23,8 +24,6 @@ function transformUrl(value: string, attribute: string) {
 }
 
 function markMentions(source: string) {
-  const pattern = new RegExp(source, "giu");
-
   function annotate(parent: Root | Element) {
     type Child = Root["children"][number];
     parent.children = parent.children.flatMap((child): Child[] => {
@@ -34,14 +33,14 @@ function markMentions(source: string) {
       }
       const parts: Child[] = [];
       let end = 0;
-      for (const match of child.value.matchAll(pattern)) {
-        const start = match.index! + match[1].length;
+      for (const match of mentionRanges(child.value, source)) {
+        const { start } = match;
         if (start > end) parts.push({ type: "text", value: child.value.slice(end, start) });
         parts.push({
-          type: "element", tagName: "span", properties: { className: ["mention"], dataMention: match[2].slice(1) },
-          children: [{ type: "text", value: match[2] }],
+          type: "element", tagName: "span", properties: { className: ["mention"], dataMention: match.text.slice(1) },
+          children: [{ type: "text", value: match.text }],
         });
-        end = start + match[2].length;
+        end = match.end;
       }
       if (end === 0) return [child];
       if (end < child.value.length) parts.push({ type: "text", value: child.value.slice(end) });

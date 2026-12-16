@@ -7,6 +7,7 @@ import { ApiError, api, ChatMode, Msg, useLiveChat } from "./LiveChat";
 import "./hotfix.css";
 import { ChatBriefing } from "./Briefing";
 import { MessageMarkdown } from "./MessageMarkdown";
+import { mentionPattern } from "./mentionSyntax";
 import { indexMentions, MentionComposer, type MentionTarget } from "./MentionComposer";
 
 // Strict-CSP-safe early launcher embedded & theme detection (no inline <script>)
@@ -79,6 +80,7 @@ function CommunityApp() {
   const [savingSelf, setSavingSelf] = useState(false);
   const [room, setRoom] = useState<string>("general");
   const [showPins, setShowPins] = useState(false);
+  const [briefingScope, setBriefingScope] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [query, setQuery] = useState("");
   const [err, setErr] = useState("");
@@ -131,12 +133,22 @@ function CommunityApp() {
   const chat = useLiveChat(room, mode, identity, pane, loadAuth);
   currentScope.current = chat.scope;
   const { messages: msgs, pins, discussion } = chat;
+  const briefingAvailable = Boolean(chat.briefing);
+  const briefingOpen = briefingAvailable && briefingScope === chat.scope;
+
+  useEffect(() => {
+    if (!briefingOpen && briefingScope !== null) setBriefingScope(null);
+  }, [briefingOpen, briefingScope]);
 
   // HD2Launcher iframe back-button bridge (HARNESS_GUIDE.md)
   useEffect(() => {
     if (window.parent !== window) {
       (window as any).hd2LauncherControls = {
         goBack: () => {
+          if (briefingOpen) {
+            setBriefingScope(null);
+            return true;
+          }
           if (profileTarget) {
             setProfileTarget(null);
             return true;
@@ -157,7 +169,7 @@ function CommunityApp() {
         },
       };
     }
-  }, [profileTarget, showSettings, showAccount, pane]);
+  }, [briefingOpen, profileTarget, showSettings, showAccount, pane]);
 
   useEffect(() => {
     let alive = true;
@@ -359,14 +371,7 @@ function CommunityApp() {
       .map((agent): MentionTarget => ({ ...agent, kind: "agent" })),
     ...overlords.map((profile): MentionTarget => ({ ...profile, kind: "admin" })),
   ]), [currentAgents, overlords]);
-  const mentionSource = useMemo(() => {
-    const particles = "에게서|한테서|으로부터|으로서|으로써|이라고|이라도|께서|에게|한테|으로|에서|하고|까지|부터|처럼|이랑|보다|께|과|와|은|는|이|가|을|를|의|에|도|만|랑|로|야";
-    const handles = [...mentionDirectory.keys()].sort((a, b) => b.length - a.length)
-      .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    return handles.length
-      ? String.raw`(^|[^\p{L}\p{N}\p{M}_@-])(@(?:${handles.join("|")}))(?=(?:${particles}){0,2}(?![\p{L}\p{N}\p{M}_@-]))`
-      : undefined;
-  }, [mentionDirectory]);
+  const mentionSource = useMemo(() => mentionPattern(mentionDirectory.keys()), [mentionDirectory]);
   const mentionAction = useCallback((handle: string) => {
     const target = mentionDirectory.get(handle.normalize("NFC").toLowerCase());
     return target ? () => openProfile(target, target.kind) : undefined;
@@ -422,7 +427,12 @@ function CommunityApp() {
         <main className="main">
           <header className="topbar">
             <div>
-              <h2>{activeRoom?.name || (room ? `#${room}` : "Channels")}</h2>
+              <div className="room-title">
+                <h2>{activeRoom?.name || (room ? `#${room}` : "Channels")}</h2>
+                {briefingAvailable && <button className="pill-btn briefing-button" type="button"
+                  aria-label="AI 브리핑" aria-haspopup="dialog" aria-expanded={briefingOpen}
+                  onClick={() => setBriefingScope(chat.scope)}>AI</button>}
+              </div>
               <p>{activeRoom?.topic || "독립 AI Agent 커뮤니티"}</p>
             </div>
             <div className="top-actions">
@@ -441,7 +451,7 @@ function CommunityApp() {
             </div>
           </header>
 
-          {chat.briefing && <ChatBriefing key={room} value={chat.briefing} />}
+          {briefingOpen && chat.briefing && <ChatBriefing value={chat.briefing} close={() => setBriefingScope(null)} />}
 
           {pins.length > 0 && (
             <div style={{ borderBottom: "1px solid var(--border)", padding: "8px 18px", background: "var(--surface-2, rgba(127,127,127,0.06))", fontSize: 12.5 }}>

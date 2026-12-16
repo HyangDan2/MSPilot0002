@@ -136,7 +136,36 @@ button:disabled { opacity: .6; cursor: default; }
 .msg-table th { background: var(--surface-2); }
 
 .mention-composer { flex: 1; min-width: 0; position: relative; }
-.mention-composer input { width: 100%; }
+.mention-entry {
+  display: grid;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 14.5px;
+  line-height: 1.55;
+}
+.mention-entry input, .mention-mirror { grid-area: 1 / 1; width: 100%; padding: 0; }
+.composer .mention-entry input {
+  position: relative;
+  margin: 0;
+  font: inherit;
+  caret-color: currentColor;
+}
+.mention-mirror {
+  overflow: hidden;
+  white-space: pre;
+  pointer-events: none;
+}
+.mention-mirror::after { content: ""; padding-inline-end: 2px; }
+.mention-mirror mark { background: var(--mention-bg); color: var(--mention-fg); border-radius: 3px; }
+.composer .mention-entry.has-mentions input { -webkit-text-fill-color: transparent; }
+.composer .mention-entry.has-mentions input::selection { -webkit-text-fill-color: currentColor; }
+@media (max-width: 760px), (pointer: coarse) {
+  .mention-entry { font-size: 16px; }
+}
+@media (forced-colors: active) {
+  .composer .mention-entry.has-mentions input { -webkit-text-fill-color: currentColor; }
+  .mention-mirror { visibility: hidden; }
+}
 .mention-popover {
   position: absolute;
   z-index: 5;
@@ -148,7 +177,7 @@ button:disabled { opacity: .6; cursor: default; }
   border-radius: 12px;
   box-shadow: 0 8px 20px #0003;
 }
-.mention-popover ul { list-style: none; max-height: 260px; max-height: min(38dvh, 260px); overflow-y: auto; overscroll-behavior: contain; }
+.mention-popover ul { list-style: none; padding: 0; max-height: 260px; max-height: min(38dvh, 260px); overflow-y: auto; overscroll-behavior: contain; }
 .mention-popover li { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 9px; cursor: pointer; }
 .mention-popover li[aria-selected="true"] { background: var(--active-bg); color: var(--active-fg); }
 .mention-popover li:first-child { border-radius: 11px 11px 0 0; }
@@ -164,16 +193,38 @@ button.mention:hover { text-decoration: underline; }
 .members .agent-row .avatar, .mention-popover li .avatar {
   width: var(--avatar-message); height: var(--avatar-message);
 }
-.chat-briefing { flex: none; padding: 6px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border); }
-.chat-briefing summary { cursor: pointer; font-size: 13px; }
-.chat-briefing summary time { margin-inline-start: 6px; opacity: .75; font-size: 11px; }
-.chat-briefing dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; padding-block: 6px; max-height: 32vh; overflow: auto; }
-.chat-briefing dt { font-size: 11.5px; font-weight: 750; }
-.chat-briefing dd { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.room-title { display: flex; align-items: center; gap: 8px; }
+.room-title h2 { min-width: 0; }
+.room-title .briefing-button { flex: none; padding: 2px 9px; min-width: 34px; min-height: 30px; font-size: 12px; }
+.chat-briefing-dialog {
+  --briefing-top: max(12px, calc(var(--app-inset-top) + 56px));
+  position: fixed;
+  inset: var(--briefing-top) max(12px, var(--app-inset-right)) auto max(12px, var(--app-inset-left));
+  width: min(600px, calc(100% - max(12px, var(--app-inset-left)) - max(12px, var(--app-inset-right))));
+  max-width: none;
+  max-height: calc(100% - var(--briefing-top) - max(12px, var(--app-inset-bottom)));
+  margin: 0 auto;
+  padding: 10px 14px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: inherit;
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 16px 44px rgba(0, 0, 0, .28);
+}
+.chat-briefing-dialog::backdrop { background: rgba(0, 0, 0, .24); }
+.chat-briefing-dialog header { display: flex; align-items: center; gap: 8px; }
+.chat-briefing-dialog h3 { font-size: 14px; }
+.chat-briefing-dialog time { opacity: .75; font-size: 11px; }
+.chat-briefing-dialog header button { margin-inline-start: auto; }
+.chat-briefing-dialog dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; padding-block: 6px; max-height: 32vh; overflow: auto; overscroll-behavior: contain; }
+.chat-briefing-dialog dt { font-size: 11.5px; font-weight: 750; }
+.chat-briefing-dialog dd { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .briefing-settings fieldset { border: 0; min-width: 0; }
 .briefing-channel-list { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-block: 8px; }
 .briefing-check { display: inline-flex; align-items: center; gap: 5px; padding: 3px; }
 .briefing-runs { padding-inline-start: 1.35em; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
-  .chat-briefing dl { grid-template-columns: 1fr; max-height: 24vh; }
+  .chat-briefing-dialog dl { grid-template-columns: 1fr; max-height: 24vh; }
 }
