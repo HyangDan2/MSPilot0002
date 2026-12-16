@@ -46,6 +46,7 @@ PROMPT = (
     "Keep the total length of the four strings under the requested limit."
 )
 LEASE_SECONDS = 120
+GATEWAY_RESPONSE_SECONDS = 100
 
 
 class BriefingSettings(BaseModel):
@@ -190,7 +191,7 @@ class Gateway:
             # then release the DB before waiting for any external inference.
             with guard():
                 conn.request("POST", path + "/chat/completions", body=json.dumps(payload).encode(), headers=headers)
-            conn.sock.settimeout(45)
+            conn.sock.settimeout(GATEWAY_RESPONSE_SECONDS)
             return self.read(conn)
         finally:
             conn.close()
