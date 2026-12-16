@@ -179,7 +179,7 @@ class Gateway:
                 {"role": "system", "content": f"{PROMPT} Maximum {max_chars} Korean characters."},
                 {"role": "user", "content": json.dumps(excerpts, ensure_ascii=False)},
             ],
-            "max_tokens": min(550, int(limits["max_output_tokens"])),
+            "max_tokens": min(4096 if limits.get("engine") == "custom" else 550, int(limits["max_output_tokens"])),
             "stream": False,
             "reasoning_effort": "off",
             "include_persona": False,

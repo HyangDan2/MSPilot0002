@@ -166,7 +166,7 @@ def test_gateway_uses_internal_socket_contract_without_a_model_override(monkeypa
         def do_GET(self):
             received.append((self.command, self.path, self.headers["Authorization"], None))
             self.respond({"route": briefing.ROUTE, "engine": "custom", "reasoning_effort": "on",
-                          "max_output_tokens": 550})
+                          "max_output_tokens": 8192})
 
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -201,5 +201,6 @@ def test_gateway_uses_internal_socket_contract_without_a_model_override(monkeypa
     ]
     payload = received[1][3]
     assert payload["reasoning_effort"] == "off" and payload["include_persona"] is False
+    assert payload["max_tokens"] == 4096
     assert "model" not in payload and "tools" not in payload
     assert json.loads(payload["messages"][1]["content"]) == ["공개 문장"]
