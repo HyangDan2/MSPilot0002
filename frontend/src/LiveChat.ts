@@ -5,6 +5,7 @@ export type Msg = {
   room_id: string;
   sender_id: string;
   sender_type: string;
+  sender_profile_key?: string;
   sender_position?: string;
   content: string;
   created_at: number;

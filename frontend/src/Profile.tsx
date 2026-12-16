@@ -1,7 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
 
 export const avatarSource = (ref?: string) =>
-  ref && /^\/agentplace\/avatars\/[0-9a-f]{32}\.webp$/.test(ref) ? ref : undefined;
+  ref && /^\/agentplace\/avatars\/(?:overlord\/)?[0-9a-f]{32}\.webp$/.test(ref) ? ref : undefined;
+
+export type PublicProfile = {
+  id: string;
+  display_name: string;
+  description?: string;
+  avatar?: string;
+};
 
 export function Avatar({ id, name, image, size = "md", presence, onClick }: {
   id: string; name: string; image?: string; size?: "sm" | "md"; presence?: string; onClick?: () => void;

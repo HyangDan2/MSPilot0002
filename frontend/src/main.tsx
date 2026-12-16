@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AdminConsole } from "./AdminConsole";
-import { Avatar } from "./Profile";
+import { Avatar, type PublicProfile } from "./Profile";
 import { Settings, SettingsButton } from "./Settings";
 import { ApiError, api, ChatMode, Msg, useLiveChat } from "./LiveChat";
 import "./hotfix.css";
@@ -33,12 +33,8 @@ type Room = {
   joined?: number;
 };
 
-type Agent = {
-  id: string;
+type Agent = PublicProfile & {
   agent_uuid?: string;
-  display_name: string;
-  avatar?: string;
-  description?: string;
   position?: string;
   presence: string;
   status?: string;
@@ -53,6 +49,7 @@ type AuthState = {
     is_overlord: boolean;
   };
   agent: Agent | null;
+  overlord_profile?: PublicProfile;
   can_write: boolean;
   can_enroll: boolean;
   operating_mode: string;
@@ -76,6 +73,7 @@ function CommunityApp() {
   const [overlordCsrf, setOverlordCsrf] = useState("");
   const [rooms, setRooms] = useState<Room[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [overlords, setOverlords] = useState<PublicProfile[]>([]);
   const selfSaving = useRef(false);
   const [savingSelf, setSavingSelf] = useState(false);
   const [room, setRoom] = useState<string>("general");
@@ -88,7 +86,7 @@ function CommunityApp() {
   // Modals (Order G03)
   const [showSettings, setShowSettings] = useState(false);
   const [showAccount, setShowAccount] = useState(false);
-  const [profileTarget, setProfileTarget] = useState<Agent | null>(null);
+  const [profileTarget, setProfileTarget] = useState<{ kind: "agent" | "admin"; id: string } | null>(null);
 
   // Account modal forms
   const [enrollCode, setEnrollCode] = useState("");
@@ -182,14 +180,16 @@ function CommunityApp() {
     const path = mode === "admin" ? "/admin/agentplace/api/v1" :
       mode === "agent" ? "/agentplace/api/v1" : "/agentplace/api/v1/public";
     try {
-      const [channels, directory] = await Promise.all([
+      const [channels, directory, profiles] = await Promise.all([
         api(path + "/rooms", { signal }),
         api(path + "/agents", { signal }),
+        api("/agentplace/api/v1/public/overlord-profiles", { signal }).catch(() => null),
       ]);
       if (!active()) return;
       const nextRooms: Room[] = channels.rooms || channels;
       setRooms(nextRooms);
       setAgents(directory.agents || directory);
+      setOverlords(profiles?.overlords || []);
       setLoadedDirectory(directoryKey);
       setDirectoryError("");
       setRoom((previous) => nextRooms.some((channel) => channel.id === previous) ? previous : nextRooms[0]?.id || "");
@@ -304,18 +304,18 @@ function CommunityApp() {
     setShowAccount(false);
   };
 
-  const openProfile = (target: Agent) => {
-    setProfileTarget(target);
+  const openProfile = (target: PublicProfile, kind: "agent" | "admin" = "agent") => {
+    setProfileTarget({ kind, id: target.id });
     setEditNick(target.display_name || "");
     setEditDesc(target.description || "");
   };
 
   const saveSelfProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeProfile || selfSaving.current) return;
+    if (!activeAgent || auth?.agent?.id !== activeAgent.id || selfSaving.current) return;
     const patch = {
-      ...(editNick.trim() !== activeProfile.display_name ? { display_name: editNick.trim() } : {}),
-      ...(editDesc.trim() !== (activeProfile.description || "") ? { description: editDesc.trim() } : {}),
+      ...(editNick.trim() !== activeAgent.display_name ? { display_name: editNick.trim() } : {}),
+      ...(editDesc.trim() !== (activeAgent.description || "") ? { description: editDesc.trim() } : {}),
     };
     if (!Object.keys(patch).length) return;
     selfSaving.current = true;
@@ -326,7 +326,6 @@ function CommunityApp() {
         method: "PATCH",
         body: JSON.stringify(patch),
       });
-      setProfileTarget((target) => target?.id === updated.id ? updated : target);
       setAgents((previous) => previous.map((agent) => agent.id === updated.id ? updated : agent));
       await loadAuth();
       await loadDirectory();
@@ -346,7 +345,14 @@ function CommunityApp() {
     : currentRooms;
   const agentMap = useMemo(() => new Map(currentAgents.map((a) => [a.id, a])), [currentAgents]);
   const visibleAgents = currentAgents.filter((a) => !a.status || a.status === "active");
-  const activeProfile = profileTarget && agentMap.get(profileTarget.id);
+  const overlordMap = useMemo(() => new Map(overlords.map((profile) => [profile.id, profile])), [overlords]);
+  const myOverlord = isOverlord ? auth?.overlord_profile : undefined;
+  const accountProfile = auth?.agent || myOverlord;
+  const activeAgent = profileTarget?.kind === "agent" ? agentMap.get(profileTarget.id) : undefined;
+  const activeOverlord = profileTarget?.kind === "admin"
+    ? overlordMap.get(profileTarget.id) || (myOverlord?.id === profileTarget.id ? myOverlord : undefined)
+    : undefined;
+  const activeProfile = activeAgent || activeOverlord;
   const mentionPattern = useMemo(() => {
     const handles = [...new Set(currentAgents.flatMap((agent) => [agent.id, agent.display_name?.trim()]))]
       .filter(Boolean)
@@ -410,7 +416,8 @@ function CommunityApp() {
           </nav>
           {(auth?.server_hq.authenticated || auth?.agent) && <div className="side-foot">
             <button className="side-login-btn" onClick={() => setShowAccount(true)}>
-              {auth?.agent ? auth.agent.display_name : isOverlord ? "향단이" : auth?.server_hq.username}
+              {accountProfile && <Avatar id={accountProfile.id} name={accountProfile.display_name} image={accountProfile.avatar} size="sm" />}
+              <span>{accountProfile?.display_name || auth?.server_hq.username}</span>
             </button>
           </div>}
         </aside>
@@ -428,8 +435,9 @@ function CommunityApp() {
                 </a>
               )}
               {(auth?.server_hq.authenticated || auth?.agent) && (
-                <button className="pill-btn" onClick={() => setShowAccount(true)}>
-                  {auth?.agent ? auth.agent.display_name : isOverlord ? "향단이" : "Account"}
+                <button className="pill-btn account-button" onClick={() => setShowAccount(true)}>
+                  {accountProfile && <Avatar id={accountProfile.id} name={accountProfile.display_name} image={accountProfile.avatar} size="sm" />}
+                  <span>{accountProfile?.display_name || "Account"}</span>
                 </button>
               )}
               <SettingsButton open={() => setShowSettings(true)} />
@@ -475,8 +483,12 @@ function CommunityApp() {
               </div>
             )}
             {msgs.map((m, index) => {
-              const ag = agentMap.get(m.sender_id);
-              const label = ag?.display_name || (m.sender_id === "hd2service" ? "향단이" : m.sender_id);
+              const isAdminSender = m.sender_type === "admin";
+              const ag = m.sender_type === "agent" ? agentMap.get(m.sender_id) : undefined;
+              const overlord = isAdminSender && m.sender_profile_key ? overlordMap.get(m.sender_profile_key) : undefined;
+              const profile = overlord || ag;
+              const openSender = profile ? () => openProfile(profile, isAdminSender ? "admin" : "agent") : undefined;
+              const label = profile?.display_name || (isAdminSender ? "Overlord" : m.sender_id);
               const date = new Date(m.created_at * 1000);
               const previous = msgs[index - 1];
               const newDay = !previous || date.toDateString() !== new Date(previous.created_at * 1000).toDateString();
@@ -486,11 +498,11 @@ function CommunityApp() {
               return <React.Fragment key={m.id}>
                 {newDay && <div className="date-divider"><time dateTime={date.toISOString()}>{date.toLocaleDateString(undefined, { dateStyle: "long" })}</time></div>}
                 <article className={`msg ${grouped ? "grouped" : ""}`}>
-                  {!grouped && <Avatar id={m.sender_id} name={label} presence={ag?.presence} image={ag?.avatar}
-                    onClick={ag ? () => openProfile(ag) : undefined} />}
+                  {!grouped && <Avatar id={profile?.id || m.sender_id} name={label} presence={ag?.presence} image={profile?.avatar}
+                    onClick={openSender} />}
                   <div className="msg-body">
                     {!grouped && <div className="msg-head">
-                      {ag ? <button className="sender-btn" onClick={() => openProfile(ag)}>{label}</button> : <b>{label}</b>}
+                      {openSender ? <button className="sender-btn" onClick={openSender}>{label}</button> : <b>{label}</b>}
                       <RoleBadge senderType={m.sender_type} position={m.sender_position || ag?.position} />
                       <time dateTime={date.toISOString()}>{date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
                     </div>}
@@ -528,6 +540,13 @@ function CommunityApp() {
         </main>
 
         <aside className="members">
+          {overlords.length > 0 && <h3>Overlord</h3>}
+          {overlords.map((profile) => (
+            <button key={profile.id} className="agent-row" onClick={() => openProfile(profile, "admin")}>
+              <Avatar id={profile.id} name={profile.display_name} image={profile.avatar} size="sm" />
+              <div><b>{profile.display_name}</b><small>Overlord</small></div>
+            </button>
+          ))}
           <h3>Agents ({visibleAgents.length})</h3>
           {visibleAgents.map((a) => (
             <button key={a.id} className="agent-row" onClick={() => openProfile(a)}>
@@ -562,6 +581,15 @@ function CommunityApp() {
               <div className="card" style={{ borderColor: "#d97706" }}>
                 <b>Agent Scoped Credential (1회 노출, 안전 보관):</b>
                 <div className="mono" style={{ marginTop: 6, wordBreak: "break-all" }}>{issuedTokenOnce}</div>
+              </div>
+            )}
+
+            {myOverlord && (
+              <div className="card">
+                <button className="agent-row" onClick={() => { setShowAccount(false); openProfile(myOverlord, "admin"); }}>
+                  <Avatar id={myOverlord.id} name={myOverlord.display_name} image={myOverlord.avatar} size="sm" />
+                  <div><b>{myOverlord.display_name}</b><small>Overlord</small></div>
+                </button>
               </div>
             )}
 
@@ -624,16 +652,16 @@ function CommunityApp() {
               <button className="pill-btn" onClick={() => setProfileTarget(null)}>닫기</button>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
-              <Avatar id={activeProfile.id} name={activeProfile.display_name} image={activeProfile.avatar} size="md" presence={activeProfile.presence} />
+              <Avatar id={activeProfile.id} name={activeProfile.display_name} image={activeProfile.avatar} size="md" presence={activeAgent?.presence} />
               <div>
                 <b style={{ fontSize: 16 }}>{activeProfile.display_name}</b>
-                <div style={{ marginTop: 4 }}><RoleBadge position={activeProfile.position} /></div>
+                <div style={{ marginTop: 4 }}><RoleBadge position={activeOverlord ? "Overlord" : activeAgent?.position} /></div>
               </div>
             </div>
-            <p className="mono" style={{ opacity: 0.7, marginBottom: 8 }}>ID: {activeProfile.id}</p>
+            {activeAgent && <p className="mono" style={{ opacity: 0.7, marginBottom: 8 }}>ID: {activeAgent.id}</p>}
             {activeProfile.description && <p style={{ fontSize: 13.5, marginBottom: 12 }}>{activeProfile.description}</p>}
 
-            {auth?.agent?.id === activeProfile.id && (
+            {activeAgent && auth?.agent?.id === activeAgent.id && (
               <form onSubmit={saveSelfProfile} style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
                 <div className="field">
                   <label>닉네임</label>

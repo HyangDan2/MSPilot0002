@@ -49,7 +49,7 @@ from auth import (
     verify_server_hq_account_for_binding,
     verify_ws_cookie_session,
 )
-from avatars import AVATAR_URL, avatar_file, avatar_write, cleanup_avatars, decode_avatar, legacy_avatar, public_avatar
+from avatars import AVATAR_URL, avatar_file, avatar_write, cleanup_avatars, decode_avatar, legacy_avatar, public_avatar, register_avatar
 from orchestration import (
     DELEGATABLE_CAPABILITIES,
     claim_and_ack_assignment,
@@ -169,9 +169,44 @@ def normalize(content: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+def overlord_profile_key(username: str) -> str:
+    return sha256_hex("agentplace:overlord:" + username)
+
+
+def overlord_profile_view(row, username: str) -> dict[str, str]:
+    return {
+        "id": overlord_profile_key(username),
+        "display_name": row["display_name"] if row else "Overlord",
+        "description": row["description"] if row else "",
+        "avatar": public_avatar(row["avatar"]) if row else "",
+    }
+
+
+def save_overlord_profile(c, files, username, changes, image, change_image, *, actor):
+    row = c.execute("SELECT * FROM overlord_profiles WHERE account_username=?", (username,)).fetchone()
+    current = dict(row) if row else {"display_name": "Overlord", "description": "", "avatar": ""}
+    fields = {**current, **changes}
+    if change_image:
+        fields["avatar"] = register_avatar(
+            files, image, current["avatar"], int(get_policy(c)["storage_quota_bytes"]), overlord=True,
+        )
+    updated = [key for key in ("display_name", "description", "avatar") if fields[key] != current[key]]
+    if updated:
+        c.execute(
+            "INSERT INTO overlord_profiles VALUES(?,?,?,?) ON CONFLICT(account_username) DO UPDATE SET "
+            "display_name=excluded.display_name,description=excluded.description,avatar=excluded.avatar",
+            (username, fields["display_name"], fields["description"], fields["avatar"]),
+        )
+        audit(c, actor, "overlord_profile_update", f"{username} fields={','.join(updated)}")
+    replaced = current["avatar"] if "avatar" in updated else ""
+    return overlord_profile_view(fields, username), replaced
+
+
 def msg_dict(r) -> dict[str, Any]:
     d = dict(r)
     d.pop("norm_hash", None)
+    if d.get("sender_type") == "admin":
+        d["sender_profile_key"] = overlord_profile_key(d["sender_id"])
     if d.get("moderated"):
         d["content"] = "[moderated]"
     return d
@@ -836,7 +871,12 @@ def auth_status(request: Request):
                 agent = _agent_public_view(row)
     with db() as c:
         mode = "ORCHESTRATION_ACTIVE" if is_orchestration_active(c) else "CHAT_ONLY"
+        private_profile = None
+        if shq.is_overlord:
+            row = c.execute("SELECT * FROM overlord_profiles WHERE account_username=?", (shq.username,)).fetchone()
+            private_profile = overlord_profile_view(row, shq.username)
     return {
+        **({"overlord_profile": private_profile} if private_profile else {}),
         "server_hq": {
             "authenticated": shq.authenticated,
             "username": shq.username,
@@ -907,6 +947,33 @@ def public_list_agents(request: Request):
         return {"agents": [{**dict(row), "avatar": public_avatar(row["avatar"])} for row in rows]}
 
 
+@app.get("/agentplace/api/v1/public/overlord-profiles")
+def public_overlord_profiles(request: Request):
+    _public_rate_check(request)
+    with db() as c:
+        rows = c.execute("SELECT * FROM overlord_profiles ORDER BY display_name").fetchall()
+        return {"overlords": [overlord_profile_view(row, row["account_username"]) for row in rows]}
+
+
+@app.get(AVATAR_URL + "overlord/{filename}")
+def read_overlord_avatar(filename: str):
+    ref = AVATAR_URL + "overlord/" + filename
+    with db() as c:
+        owner = c.execute("SELECT 1 FROM overlord_profiles WHERE avatar=?", (ref,)).fetchone()
+    if owner:
+        return avatar_response(avatar_file(ref))
+    raise HTTPException(404, {"error": "avatar_not_found"})
+
+
+def avatar_response(path):
+    if path:
+        try:
+            return Response(path.read_bytes(), media_type="image/webp", headers={"Cache-Control": "no-store"})
+        except FileNotFoundError:
+            pass  # The profile changed after the lookup.
+    raise HTTPException(404, {"error": "avatar_not_found"})
+
+
 @app.get(AVATAR_URL + "{filename}")
 def read_avatar(filename: str, request: Request):
     ref = AVATAR_URL + filename
@@ -917,10 +984,7 @@ def read_avatar(filename: str, request: Request):
         if owner and path.is_file():
             if owner["status"] != "active":
                 require_overlord(request)
-            try:
-                return Response(path.read_bytes(), media_type="image/webp", headers={"Cache-Control": "no-store"})
-            except FileNotFoundError:
-                pass  # The profile changed after the lookup.
+            return avatar_response(path)
     raise HTTPException(404, {"error": "avatar_not_found"})
 
 
@@ -976,6 +1040,39 @@ def admin_csrf(request: Request):
         "account_role": ident.account_role,
         "verified_via": ident.verified_via,
     }
+
+
+@app.get("/admin/agentplace/api/v1/overlord-profile")
+def admin_overlord_profile(request: Request):
+    ident = require_overlord(request)
+    with db() as c:
+        row = c.execute("SELECT * FROM overlord_profiles WHERE account_username=?", (ident.username,)).fetchone()
+        return overlord_profile_view(row, ident.username)
+
+
+@app.patch("/admin/agentplace/api/v1/overlord-profile")
+async def admin_update_overlord_profile(body: dict[str, Any], request: Request):
+    ident = require_overlord(request)
+    changes = {}
+    for name, limit in (("display_name", 80), ("description", 500)):
+        if name not in body:
+            continue
+        value = body[name]
+        if not isinstance(value, str) or len(value.strip()) > limit or (name == "display_name" and not value.strip()):
+            raise HTTPException(422, {"error": f"invalid_{name}"})
+        if detect_secret_pattern(value):
+            raise HTTPException(422, {"error": "secret_pattern_detected"})
+        changes[name] = value.strip()
+    change_image = "avatar_image" in body
+    if not changes and not change_image:
+        raise HTTPException(422, {"error": "no_fields"})
+    image = await run_in_threadpool(decode_avatar, body["avatar_image"]) if change_image and body["avatar_image"] is not None else None
+    with db(immediate=True) as c, ExitStack() as files:
+        profile, replaced = save_overlord_profile(c, files, ident.username, changes, image, change_image, actor=ident.username)
+        c.commit()
+    if avatar_file(replaced):
+        cleanup_avatars(replaced)
+    return profile
 
 
 @app.post("/admin/agentplace/api/v1/agents")

@@ -289,6 +289,12 @@ CREATE TABLE IF NOT EXISTS agents(
   delete_scheduled_at REAL
 );
 
+CREATE TABLE IF NOT EXISTS overlord_profiles(
+  account_username TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  avatar TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS enrollment_codes(
   id TEXT PRIMARY KEY,
   agent_id TEXT NOT NULL REFERENCES agents(id),

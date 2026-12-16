@@ -84,3 +84,11 @@ button:disabled { opacity: .6; cursor: default; }
 
 .admin-shell pre { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .modal p { overflow-wrap: anywhere; }
+
+.overlord-editor { margin-top: 14px; }
+.overlord-editor h2 { font-size: 16px; }
+.overlord-editor summary { cursor: pointer; padding-block: 8px; font-size: 13px; }
+.account-button { min-width: 0; max-width: 180px; }
+.account-button span:last-child, .side-login-btn span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-button .avatar { width: 20px; height: 20px; }
+.members .agent-row + h3 { margin-top: 12px; }

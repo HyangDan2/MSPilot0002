@@ -26,8 +26,14 @@ LOGGER = logging.getLogger(__name__)
 
 
 def avatar_file(ref):
-    name = ref.removeprefix(AVATAR_URL) if isinstance(ref, str) and ref.startswith(AVATAR_URL) else ""
-    return get_storage_dir() / "avatars" / name if NAME.fullmatch(name) else None
+    if not isinstance(ref, str) or not ref.startswith(AVATAR_URL):
+        return None
+    name = ref.removeprefix(AVATAR_URL)
+    root = get_storage_dir() / "avatars"
+    if name.startswith("overlord/"):
+        name = name.removeprefix("overlord/")
+        root /= "overlord"
+    return root / name if NAME.fullmatch(name) else None
 
 
 def public_avatar(ref):
@@ -66,8 +72,9 @@ def decode_avatar(value):
 
 
 @contextmanager
-def avatar_write(image, quota):
-    ref = AVATAR_URL + uuid.uuid4().hex + ".webp"
+def avatar_write(image, quota, *, overlord=False):
+    namespace = "overlord/" if overlord else ""
+    ref = AVATAR_URL + namespace + uuid.uuid4().hex + ".webp"
     path = avatar_file(ref)
     try:
         check_write_quota(quota)
@@ -75,7 +82,7 @@ def avatar_write(image, quota):
         raise HTTPException(507, {"error": "storage_write_limit_reached"}) from exc
     created = False
     try:
-        path.parent.mkdir(mode=0o700, exist_ok=True)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with path.open("xb") as f:
             created = True
             f.write(image)
@@ -86,16 +93,33 @@ def avatar_write(image, quota):
         raise
 
 
+def register_avatar(files, image, current, quota, *, overlord=False):
+    if image is None:
+        return ""
+    path = avatar_file(current)
+    if path:
+        try:
+            if path.read_bytes() == image:
+                return current
+        except FileNotFoundError:
+            pass
+    return files.enter_context(avatar_write(image, quota, overlord=overlord))
+
+
 def cleanup_avatars(ref=None):
     directory = get_storage_dir() / "avatars"
     if not directory.is_dir():
         return
     try:
         with db(immediate=True) as conn:
-            retained = {row["avatar"] for row in conn.execute("SELECT avatar FROM agents")}
-            candidates = (avatar_file(ref),) if ref is not None else directory.iterdir()
+            retained = {row["avatar"] for row in conn.execute(
+                "SELECT avatar FROM agents UNION SELECT avatar FROM overlord_profiles"
+            )}
+            candidates = (avatar_file(ref),) if ref is not None else (
+                *directory.glob("*.webp"), *(directory / "overlord").glob("*.webp"),
+            )
             for path in candidates:
-                if path and NAME.fullmatch(path.name) and AVATAR_URL + path.name not in retained:
+                if path and NAME.fullmatch(path.name) and AVATAR_URL + path.relative_to(directory).as_posix() not in retained:
                     path.unlink(missing_ok=True)
     except (OSError, sqlite3.Error):
         LOGGER.exception("Could not clean unused AgentPlace avatar files")

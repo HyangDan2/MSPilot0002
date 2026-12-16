@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 
-import { Avatar, ProfileFields } from "./Profile";
+import { Avatar, ProfileFields, type PublicProfile } from "./Profile";
 import { Settings, SettingsButton } from "./Settings";
 
 type AdminTab = "agents" | "delegations" | "channels" | "discussions" | "orchestration" | "governance";
@@ -17,6 +17,82 @@ const adminApi = async (path: string, init: RequestInit = {}, csrf = "") => {
   if (!r.ok) throw new Error(data?.detail?.error || data?.detail || r.statusText);
   return data;
 };
+
+const overlordProfilePath = "/admin/agentplace/api/v1/overlord-profile";
+
+function OverlordProfileEditor({ csrf }: { csrf: string }) {
+  const [profile, setProfile] = useState<PublicProfile>();
+  const [draft, setDraft] = useState({ display_name: "", description: "" });
+  const [image, setImage] = useState<string | null>();
+  const [version, setVersion] = useState(0);
+  const [cropPending, setCropPending] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const lock = useRef(false);
+
+  const reset = (value: PublicProfile) => {
+    setProfile(value);
+    setDraft({ display_name: value.display_name, description: value.description || "" });
+    setImage(undefined);
+    setCropPending(false);
+    setVersion((previous) => previous + 1);
+  };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    adminApi(overlordProfilePath, { signal: controller.signal }).then(reset).catch((error: Error) => {
+      if (!controller.signal.aborted) setError(error.message);
+    });
+    return () => controller.abort();
+  }, []);
+
+  const displayName = draft.display_name.trim();
+  const description = draft.description.trim();
+  const patch = {
+    ...(displayName !== profile?.display_name ? { display_name: displayName } : {}),
+    ...(description !== (profile?.description || "") ? { description } : {}),
+    ...(image !== undefined ? { avatar_image: image } : {}),
+  };
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!profile || !displayName || cropPending || lock.current || !Object.keys(patch).length) return;
+    lock.current = true;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      reset(await adminApi(overlordProfilePath, { method: "PATCH", body: JSON.stringify(patch) }, csrf));
+      setNotice("Overlord 프로필을 저장했습니다.");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Overlord 프로필 저장 실패");
+    } finally {
+      lock.current = false;
+      setSaving(false);
+    }
+  };
+
+  return <section className="card overlord-editor" aria-labelledby="overlord-editor-heading">
+    <div className="profile-photo">
+      {profile && <Avatar id={profile.id} name={profile.display_name} image={profile.avatar} />}
+      <h2 id="overlord-editor-heading">Overlord 프로필</h2>
+    </div>
+    {profile && <details>
+      <summary>프로필 편집</summary>
+      <form onSubmit={save}>
+        <ProfileFields key={version} profile={draft} id={profile.id} avatar={profile.avatar}
+          change={(field, value) => setDraft((previous) => ({ ...previous, [field]: value }))}
+          commitImage={setImage} busy={saving} cropBusy={setCropPending} />
+        <button type="submit" className="pill-btn primary" disabled={saving || cropPending || !displayName || !Object.keys(patch).length}>
+          Overlord 프로필 저장
+        </button>
+      </form>
+    </details>}
+    {error && <p role="alert" className="err">{error}</p>}
+    {notice && <p role="status" className="success">{notice}</p>}
+  </section>;
+}
 
 export function AdminConsole() {
   const [showSettings, setShowSettings] = useState(false);
@@ -286,6 +362,8 @@ export function AdminConsole() {
           </div>
         </div>
       )}
+
+      <OverlordProfileEditor csrf={csrf} />
 
       <div className="admin-tabs">
         {(

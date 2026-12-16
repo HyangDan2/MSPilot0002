@@ -108,3 +108,115 @@ def test_legacy_avatar_reference_falls_back(api):
     assert created.status_code == 200
     assert client.get(ADMIN, headers=admin).json()[0]["avatar"] == bad_ref
     assert client.get(PUBLIC).json()["agents"][0]["avatar"] == ""
+
+
+OVERLORD = "/admin/agentplace/api/v1/overlord-profile"
+PUBLIC_OVERLORDS = "/agentplace/api/v1/public/overlord-profiles"
+
+
+def test_overlord_profile_migrates_and_resolves_historical_sender(api, tmp_path):
+    client, admin = api
+    admin = {**admin, "x-hd2lab-user": "same-id"}
+    another = {**admin, "x-hd2lab-user": "other-chairman"}
+    agent = client.post(ADMIN, headers=admin, json={
+        "id": "same-id", "display_name": "Existing Agent", "avatar_image": encoded_image(color="black"),
+    }).json()
+    agent_avatar = client.get(PUBLIC).json()["agents"][0]["avatar"]
+    token = client.post(ADMIN + "/same-id/token", headers=admin).json()["token"]
+    bearer = {"authorization": "Bearer " + token}
+    history = "/agentplace/api/v1/rooms/general/messages"
+    historical = client.post("/admin/agentplace/api/v1/rooms/general/messages", headers=admin, json={"content": "Old admin message"})
+    existing = client.post(history, headers=bearer, json={"content": "Same ID Agent message"})
+    assert historical.status_code == existing.status_code == 200
+
+    # Simulate an HF01 database whose existing records predate the new table.
+    with ap.db(immediate=True) as conn:
+        conn.execute("DROP TABLE overlord_profiles")
+    ap.init_db()
+    assert client.get(PUBLIC_OVERLORDS).json() == {"overlords": []}
+    assert client.get(OVERLORD, headers=admin).json()["display_name"] == "Overlord"
+    assert client.get(OVERLORD).status_code == 401
+    for headers, expected in [
+        ({}, 401), (bearer, 401),
+        ({**admin, "x-hd2lab-account-role": "crew", "x-hd2lab-admin-role": "admiral"}, 403),
+        ({key: value for key, value in admin.items() if key != "x-csrf-token"}, 403),
+    ]:
+        assert client.patch(OVERLORD, headers=headers, json={"avatar_image": None}).status_code == expected
+
+    payload = {"display_name": "향단이", "description": "공개 소개", "avatar_image": encoded_image()}
+    created = client.patch(OVERLORD, headers=admin, json=payload)
+    assert created.status_code == 200
+    profile = created.json()
+    assert profile["avatar"].startswith("/agentplace/avatars/overlord/")
+    assert client.get(PUBLIC_OVERLORDS).json() == {"overlords": [profile]}
+    assert set(profile) == {"id", "display_name", "description", "avatar"}
+    assert client.get(OVERLORD, headers=another).json()["avatar"] == ""
+    assert client.get("/agentplace/api/v1/auth/status", headers=admin).json()["overlord_profile"] == profile
+    assert "overlord_profile" not in client.get("/agentplace/api/v1/auth/status").json()
+    chat = client.get("/agentplace/api/v1/public/rooms/general/messages").json()["messages"]
+    assert chat[0]["sender_id"] == chat[1]["sender_id"] == "same-id"
+    assert chat[0]["sender_profile_key"] == profile["id"] == historical.json()["sender_profile_key"]
+    assert "sender_profile_key" not in chat[1]
+    assert client.get(agent_avatar).status_code == 200
+    assert len(client.get(ADMIN, headers=admin).json()) == 1
+    assert client.get("/agentplace/api/v1/profile", headers=bearer).json()["agent_uuid"] == agent["agent_uuid"]
+
+    assert client.patch(OVERLORD, headers=admin, json=payload).json() == profile
+    orphan = tmp_path / "avatars" / "overlord" / ("f" * 32 + ".webp")
+    orphan.write_bytes(b"orphan")
+    with TestClient(ap.app) as restarted:
+        assert not orphan.exists()
+        assert restarted.get(OVERLORD, headers=admin).json() == profile
+        assert restarted.get(profile["avatar"]).headers["content-type"] == "image/webp"
+        rejected = restarted.patch(OVERLORD, headers=admin, json={"avatar_image": "not image"})
+        assert rejected.status_code == 422
+        updated = restarted.patch(OVERLORD, headers=admin, json={"avatar_image": encoded_image(color="blue")}).json()
+        assert updated["avatar"] != profile["avatar"]
+        assert restarted.get(profile["avatar"]).status_code == 404
+        deleted = restarted.patch(OVERLORD, headers=admin, json={"avatar_image": None, "description": ""}).json()
+        assert deleted["avatar"] == "" and deleted["description"] == ""
+        assert restarted.get(updated["avatar"]).status_code == 404
+        assert restarted.get(agent_avatar).status_code == 200
+
+
+def test_operational_import_is_verified_idempotent_and_reversible(api, tmp_path):
+    import getpass
+    import json
+    import sqlite3
+    import subprocess
+
+    client, admin = api
+    created = client.post(ADMIN, headers=admin, json={"id": "existing-agent", "display_name": "Existing"}).json()
+    auth_db = tmp_path / "auth.sqlite"
+    with sqlite3.connect(auth_db) as conn:
+        conn.execute("CREATE TABLE accounts(username,enabled,role,is_overlord)")
+        conn.execute("INSERT INTO accounts VALUES('verified-chairman',1,'chairman',1)")
+        conn.execute("INSERT INTO accounts VALUES('other-chairman',1,'chairman',0)")
+    (tmp_path / "asset.png").write_bytes(base64.b64decode(encoded_image()))
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps([
+        {"kind": "overlord", "id": "verified-chairman", "name": "향단이", "file": "asset.png"},
+        {"kind": "overlord", "id": "other-chairman", "name": "Other", "file": "asset.png"},
+        {"kind": "agent", "id": "existing-agent", "name": "Existing", "uuid": created["agent_uuid"], "file": "asset.png"},
+        {"kind": "agent", "id": "missing-agent", "name": "Missing", "uuid": "wrong", "file": "asset.png"},
+    ]))
+    script = Path(__file__).resolve().parents[1] / "scripts" / "install_profile_assets.py"
+
+    def run(action, journal):
+        return subprocess.check_output([
+            sys.executable, str(script), action,
+            "--manifest", str(manifest), "--auth-db", str(auth_db),
+            "--journal", str(tmp_path / journal), "--service-user", getpass.getuser(),
+        ], text=True)
+
+    first = run("apply", "first.json")
+    assert first.count("APPLIED") == 2
+    assert first.count("BLOCKED") == 2
+    second = run("apply", "second.json")
+    assert second.count("UNCHANGED") == 2 and second.count("APPLIED") == 0
+    assert len(list((tmp_path / "avatars").rglob("*.webp"))) == 2
+    assert len(client.get(PUBLIC_OVERLORDS).json()["overlords"]) == 1
+    run("rollback", "first.json")
+    assert client.get(PUBLIC_OVERLORDS).json()["overlords"] == []
+    assert client.get(PUBLIC).json()["agents"][0]["avatar"] == ""
+    assert not list((tmp_path / "avatars").rglob("*.webp"))
