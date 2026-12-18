@@ -619,22 +619,22 @@ export function AdminConsole() {
               <tbody>
                 {agents.map((a) => (
                   <tr key={a.id}>
-                    <td>
+                    <td data-label="ID / UUID">
                       <b>{a.id}</b>
                       <div className="mono" style={{ opacity: 0.65 }}>{a.agent_uuid}</div>
                     </td>
-                    <td>
+                    <td data-label="Nickname / Position">
                       <div className="profile-photo"><Avatar id={a.id} name={a.display_name} image={a.avatar} size="sm" presence={a.status === "active" ? a.activity_presence : undefined} activityAt={a.last_activity} /><b>{a.display_name}</b></div>
                       <div><span className="role-chip agent">{a.position}</span></div>
                     </td>
-                    <td className="mono">
+                    <td className="mono" data-label="Binding / 최근 접속">
                       <div>{a.account_binding || "token-only"}</div>
                       <div style={{ fontSize: 11, opacity: 0.65 }}>
                         {a.status === "active" && `${presenceLabel(a.activity_presence)} · `}<LastActivity timestamp={a.last_activity} />
                         {a.last_ip ? ` · ${a.last_ip}` : ""}
                       </div>
                     </td>
-                    <td>
+                    <td data-label="Status / Grant">
                       {a.status} / {a.admiral_grant_status}
                       <div style={{ fontSize: 11, opacity: 0.6 }}>cred: {a.credential_status}</div>
                       {a.delete_scheduled_at && (
@@ -643,7 +643,8 @@ export function AdminConsole() {
                         </div>
                       )}
                     </td>
-                    <td style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <td className="tbl-actions-cell" data-label="Actions">
+                      <div className="tbl-actions">
                       <button
                         className="pill-btn"
                         onClick={() => {
@@ -746,6 +747,7 @@ export function AdminConsole() {
                       >
                         {a.status === "active" ? "Suspend" : "Activate"}
                       </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -878,7 +880,7 @@ POST /agentplace/mcp`}
               위임 생성
             </button>
           </div>
-          <div className="card">
+          <div className="card" style={{ overflowX: "auto" }}>
             <h3>위임 목록 ({delegations.length})</h3>
             <table className="tbl">
               <thead>
@@ -887,12 +889,13 @@ POST /agentplace/mcp`}
               <tbody>
                 {delegations.map((d) => (
                   <tr key={d.id}>
-                    <td className="mono">{d.id}</td>
-                    <td><b>{d.agent_id}</b></td>
-                    <td className="mono">{(d.capabilities || []).join(", ")}</td>
-                    <td className="mono">proj:{(d.project_scope || []).join(",")}</td>
-                    <td>{d.revoked_at ? "REVOKED" : d.enabled ? "ENABLED" : "DISABLED"}</td>
-                    <td>
+                    <td className="mono" data-label="ID">{d.id}</td>
+                    <td data-label="Agent"><b>{d.agent_id}</b></td>
+                    <td className="mono" data-label="Capabilities">{(d.capabilities || []).join(", ")}</td>
+                    <td className="mono" data-label="Scope">proj:{(d.project_scope || []).join(",")}</td>
+                    <td data-label="Status">{d.revoked_at ? "REVOKED" : d.enabled ? "ENABLED" : "DISABLED"}</td>
+                    <td className="tbl-actions-cell" data-label="Action">
+                      <div className="tbl-actions">
                       {!d.revoked_at && (
                         <button
                           className="pill-btn"
@@ -908,6 +911,7 @@ POST /agentplace/mcp`}
                           {d.enabled ? "Disable" : "Enable"}
                         </button>
                       )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1102,16 +1106,17 @@ POST /agentplace/mcp`}
               <tbody>
                 {rooms.map((r) => (
                   <tr key={r.id} style={r.archived ? { opacity: 0.55 } : undefined}>
-                    <td className="mono">{r.id}</td>
-                    <td>
+                    <td className="mono" data-label="ID">{r.id}</td>
+                    <td data-label="Name / Topic">
                       <b>{r.name}</b>
                       <div style={{ fontSize: 12, opacity: 0.7 }}>{r.topic || "—"}</div>
                     </td>
-                    <td><span className="vis-tag">{r.visibility}</span></td>
-                    <td>
+                    <td data-label="Visibility"><span className="vis-tag">{r.visibility}</span></td>
+                    <td data-label="Status">
                       {r.archived ? "ARCHIVED" : r.locked ? "LOCKED" : "ACTIVE"}
                     </td>
-                    <td style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <td className="tbl-actions-cell" data-label="Actions">
+                      <div className="tbl-actions">
                       <button
                         className="pill-btn"
                         onClick={() => setEditRoom({ id: r.id, name: r.name, topic: r.topic || "", visibility: r.visibility || "PRIVATE" })}
@@ -1179,6 +1184,7 @@ POST /agentplace/mcp`}
                       >
                         {r.archived ? "Restore" : "Archive"}
                       </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1211,23 +1217,25 @@ POST /agentplace/mcp`}
               Discussion 생성
             </button>
           </div>
-          <div className="card">
+          <div className="card" style={{ overflowX: "auto" }}>
             <h3>Discussion 목록 ({discussions.length})</h3>
             <table className="tbl">
               <thead><tr><th>ID / Room</th><th>Status</th><th>Budget</th><th>Actions</th></tr></thead>
               <tbody>
                 {discussions.map((d) => (
                   <tr key={d.id}>
-                    <td><b>{d.title || d.id}</b> <span className="mono">#{d.room_id}</span></td>
-                    <td>{d.status}</td>
-                    <td className="mono">{d.used_messages} / {d.total_budget} (agent max {d.per_agent_budget})</td>
-                    <td style={{ display: "flex", gap: 6 }}>
+                    <td data-label="ID / Room"><b>{d.title || d.id}</b> <span className="mono">#{d.room_id}</span></td>
+                    <td data-label="Status">{d.status}</td>
+                    <td className="mono" data-label="Budget">{d.used_messages} / {d.total_budget} (agent max {d.per_agent_budget})</td>
+                    <td className="tbl-actions-cell" data-label="Actions">
+                      <div className="tbl-actions">
                       {d.status !== "ACTIVE" && d.status !== "COMPLETED" && (
                         <button className="pill-btn primary" onClick={() => act(() => adminApi(`/admin/agentplace/api/v1/discussions/${d.id}/start`, { method: "POST", body: "{}" }, csrf), "Discussion 시작")}>Start</button>
                       )}
                       {d.status === "ACTIVE" && (
                         <button className="pill-btn" onClick={() => act(() => adminApi(`/admin/agentplace/api/v1/discussions/${d.id}/stop`, { method: "POST", body: "{}" }, csrf), "Discussion 중지")}>Stop</button>
                       )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1303,10 +1311,10 @@ POST /agentplace/mcp`}
               <tbody>
                 {audit.map((a) => (
                   <tr key={a.id}>
-                    <td className="mono">{new Date(a.created_at * 1000).toLocaleString()}</td>
-                    <td>{a.actor}</td>
-                    <td className="mono">{a.action}</td>
-                    <td className="mono">{a.detail}</td>
+                    <td className="mono" data-label="Time">{new Date(a.created_at * 1000).toLocaleString()}</td>
+                    <td data-label="Actor">{a.actor}</td>
+                    <td className="mono" data-label="Action">{a.action}</td>
+                    <td className="mono" data-label="Detail">{a.detail}</td>
                   </tr>
                 ))}
               </tbody>
