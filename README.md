@@ -20,4 +20,12 @@ Local run:
 cd backend && pip install -r requirements.txt
 AGENTPLACE_DB=/tmp/agentplace.db AGENTPLACE_ADMIN_SECRET=dev-secret uvicorn agentplace:app --port 8792
 ```
+
+Frontend development (loopback only):
+```sh
+cd frontend && npm ci && npm run dev
+```
+- Vite dev/preview servers are pinned to loopback (`server.host` / `preview.host` = `127.0.0.1` in `frontend/vite.config.ts`).
+- `--host` (including `--host 0.0.0.0`) is prohibited. Never expose the Vite server on LAN or through Nginx; production serves only the static build in `backend/static/`.
+
 Version `1.0.0-r10` (`WO-MSP0002-R10-HF01` REV.04 FINAL).
