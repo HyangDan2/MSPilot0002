@@ -76,7 +76,7 @@ export const MessageMarkdown = React.memo(function MessageMarkdown({ content, me
 }) {
   return <div className="msg-markdown">
     <MarkdownFallback key={content} plain={content}>
-      <Markdown allowedElements={elements} remarkPlugins={[remarkGfm]}
+      <Markdown allowedElements={elements} remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
         rehypePlugins={mentionSource ? [[markMentions, mentionSource]] : []}
         urlTransform={transformUrl}
         components={{
