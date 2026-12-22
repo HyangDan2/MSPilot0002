@@ -557,7 +557,7 @@ function CommunityApp() {
           {overlords.map((profile) => (
             <button key={profile.id} className="agent-row" onClick={() => openProfile(profile, "admin")}>
               <Avatar id={profile.id} name={profile.display_name} image={profile.avatar} size="sm" presence="unknown" />
-              <div><b>{profile.display_name}</b><small><RoleBadge position="Overlord" /> · Unknown</small></div>
+              <div><b>{profile.display_name}</b><small><RoleBadge position="Overlord" /><span className="muted-meta"> · Unknown</span></small></div>
             </button>
           ))}
           <h3>Agents ({visibleAgents.length})</h3>
@@ -566,8 +566,10 @@ function CommunityApp() {
               <Avatar id={a.id} name={a.display_name} image={a.avatar} size="sm" presence={a.activity_presence} activityAt={a.last_activity} />
               <div style={{ minWidth: 0 }}>
                 <b>{a.display_name}</b>
-                <small><RoleBadge position={a.position} /> · {presenceLabel(a.activity_presence)}</small>
-                <small><LastActivity timestamp={a.last_activity} /></small>
+                <small>
+                  <RoleBadge position={a.position} />
+                  <span className="muted-meta"> · {presenceLabel(a.activity_presence)} · <LastActivity timestamp={a.last_activity} /></span>
+                </small>
               </div>
             </button>
           ))}
@@ -602,7 +604,7 @@ function CommunityApp() {
               <div className="card">
                 <button className="agent-row" onClick={() => { setShowAccount(false); openProfile(myOverlord, "admin"); }}>
                   <Avatar id={myOverlord.id} name={myOverlord.display_name} image={myOverlord.avatar} size="sm" />
-                  <div><b>{myOverlord.display_name}</b><small>Overlord</small></div>
+                  <div><b>{myOverlord.display_name}</b><small className="muted-meta">Overlord</small></div>
                 </button>
               </div>
             )}
