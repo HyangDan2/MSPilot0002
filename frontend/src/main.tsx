@@ -67,7 +67,8 @@ function RoleBadge({ senderType, position }: { senderType?: string; position?: s
   if (position === "Acting PO") {
     return <span className="role-chip acting-po">Acting PO</span>;
   }
-  return <span className="role-chip agent">{position || "Agent"}</span>;
+  const tone = position === "QA" ? "qa" : position === "Engineer" ? "engineer" : "agent";
+  return <span className={`role-chip ${tone}`}>{position || "Agent"}</span>;
 }
 
 function CommunityApp() {
