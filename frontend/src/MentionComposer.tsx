@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { api } from "./LiveChat";
 import { mentionPattern, mentionRanges } from "./mentionSyntax";
 import { Avatar, LastActivity, presenceLabel, type PublicProfile } from "./Profile";
@@ -47,6 +48,7 @@ export function MentionComposer({ value, change, placeholder, path, directory }:
   const composing = useRef(false);
   const dismissed = useRef<{ start: number; prefix: string }>();
   const pendingCaret = useRef<number>();
+  const optionTouch = useRef<Pick<React.Touch, "identifier" | "clientX" | "clientY">>();
   const [showComposition, setShowComposition] = useState(false);
   const [insertedNames, setInsertedNames] = useState<string[]>([]);
   const [mention, setMention] = useState<ActiveMention>();
@@ -158,6 +160,24 @@ export function MentionComposer({ value, change, placeholder, path, directory }:
     setMention(undefined);
   };
 
+  const clearOptionTouch = () => {
+    optionTouch.current = undefined;
+    if (document.activeElement !== input.current) setMention(undefined);
+  };
+
+  const selectByTouch = (event: React.TouchEvent, candidate: MentionTarget) => {
+    const start = optionTouch.current;
+    const end = Array.from(event.changedTouches).find((touch) => touch.identifier === start?.identifier);
+    optionTouch.current = undefined;
+    if (!start || !end || Math.hypot(end.clientX - start.clientX, end.clientY - start.clientY) > 10) {
+      clearOptionTouch();
+      return;
+    }
+    // Commit before iOS dispatches a synthetic click or drops the software keyboard.
+    event.preventDefault();
+    flushSync(() => select(candidate));
+  };
+
   let previousEnd = 0;
   return <div className="mention-composer">
     <div className={`mention-entry ${draftMentions.length ? "has-mentions" : ""}`}>
@@ -183,7 +203,7 @@ export function MentionComposer({ value, change, placeholder, path, directory }:
         onSelect={(event) => update(event.currentTarget)}
         onClick={(event) => update(event.currentTarget)}
         onScroll={syncScroll}
-        onBlur={() => setMention(undefined)}
+        onBlur={() => { if (!optionTouch.current) setMention(undefined); }}
         onCompositionStart={() => { composing.current = true; setShowComposition(true); setMention(undefined); }}
         onCompositionEnd={(event) => { composing.current = false; setShowComposition(false); update(event.currentTarget); }}
         onKeyDown={(event) => {
@@ -206,6 +226,8 @@ export function MentionComposer({ value, change, placeholder, path, directory }:
         {matching.map((candidate, index) => (
           <li key={`${candidate.kind}:${candidate.id}`} role="option" id={`${listId}-${index}`}
             aria-selected={selectedIndex === index} onPointerDown={(event) => event.preventDefault()}
+            onTouchStart={(event) => { optionTouch.current = event.touches.length === 1 ? event.changedTouches[0] : undefined; }}
+            onTouchEnd={(event) => selectByTouch(event, candidate)} onTouchCancel={clearOptionTouch}
             onClick={() => select(candidate)}>
             <Avatar id={candidate.id} name={candidate.display_name} image={candidate.avatar}
               size="sm" presence={candidate.activity_presence} activityAt={candidate.last_activity} />
