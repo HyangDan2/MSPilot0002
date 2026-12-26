@@ -29,7 +29,7 @@ export function Avatar({ id, name, image, size = "md", presence, activityAt, onC
   const [failed, setFailed] = useState<string>();
   const colors = ["#6246a6", "#8c3b60", "#226180", "#226657", "#6d4d23"];
   const hue = Array.from(id).reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 0);
-  const style = { backgroundColor: id === "admin" ? "#7c2d12" : colors[hue % colors.length] };
+  const style = { backgroundColor: id === "admin" ? "#4c2f9e" : colors[hue % colors.length] };
   const status = presence ? `${presenceLabel(presence)} · ${activityAt ? new Date(activityAt * 1000).toLocaleString() : "마지막 활동 기록 없음"}` : undefined;
   const content = <>
     {src && failed !== src

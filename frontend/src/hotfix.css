@@ -4,7 +4,7 @@
   --danger-text: #a42626;
   --success-text: #166534;
 }
-html[data-theme="a"] {
+:root[data-theme="dark"] {
   --danger-text: #fba3a4;
   --success-text: #92e3aa;
 }
@@ -33,7 +33,15 @@ button.avatar { cursor: pointer; }
 .err, .admin-shell [role="alert"] { color: var(--danger-text) !important; }
 .success, .admin-shell [role="status"] { color: var(--success-text) !important; }
 .admin-shell { padding-inline: max(20px, var(--app-inset-left)) max(20px, var(--app-inset-right)); }
-.admin-shell .tbl td { overflow-wrap: anywhere; }
+/* Admin tables: one line per row; the table slides sideways and the first column stays. */
+.tbl-scroll { overflow-x: auto; overscroll-behavior-inline: contain; -webkit-overflow-scrolling: touch; }
+.admin-shell .tbl { border-collapse: separate; border-spacing: 0; }
+.admin-shell .tbl th, .admin-shell .tbl td { white-space: nowrap; vertical-align: middle; }
+.admin-shell .tbl th:first-child, .admin-shell .tbl td:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg-main); }
+.admin-shell .tbl .profile-photo { flex-wrap: nowrap; }
+.tbl-id { max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
+.admin-shell .tbl .tbl-text { white-space: normal; overflow-wrap: anywhere; min-width: 220px; max-width: 460px; }
+.tbl-actions .pill-btn + .pill-btn { margin-left: 6px; }
 .admin-shell .admin-tabs { gap: 6px; }
 .profile-fields { margin: 0 0 12px; padding: 12px; min-width: 0; border: 1px solid var(--border); border-radius: 10px; }
 .profile-fields legend { padding: 0 5px; font-size: 13px; font-weight: 700; }
@@ -244,3 +252,9 @@ button.mention:hover { text-decoration: underline; }
   .chat-briefing-dialog { --briefing-gutter: 8px; padding: 8px 10px; }
   .chat-briefing-dialog dd { line-height: 1.35; }
 }
+
+.hd2-mark { display: inline-block; width: 12px; height: 15px; margin-right: 14px; border: 2px solid var(--mark); transform: skewY(-23deg); position: relative; }
+.hd2-mark::after { content: ""; position: absolute; inset: 3px -6px -5px 3px; border: 1.5px solid var(--mark); }
+/* The shared script adds its own floating button; the toggle in the title bar replaces it. */
+.hd2-theme-fab, .theme-toggle .icon-sun, :root[data-theme="dark"] .theme-toggle .icon-moon { display: none; }
+:root[data-theme="dark"] .theme-toggle .icon-sun { display: block; }

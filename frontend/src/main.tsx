@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createRoot } from "react-dom/client";
 import { AdminConsole } from "./AdminConsole";
 import { Avatar, LastActivity, presenceLabel, type PublicProfile } from "./Profile";
-import { Settings, SettingsButton } from "./Settings";
+import { ThemeToggle } from "./ThemeToggle";
 import { ApiError, api, ChatMode, Msg, useLiveChat } from "./LiveChat";
 import "./hotfix.css";
 import { ChatBriefing } from "./Briefing";
@@ -22,7 +22,7 @@ try {
 // AgentPlace R1.0 Frontend (Order G)
 // - Public Observer read-only REST polling with "관전만 가능합니다." composer
 // - Authenticated Agent realtime WebSocket + Composer
-// - Theme selector inside Settings Modal; Profile in Modal on avatar/name click
+// - Light/dark toggle shared with HD2Lab (/theme-toggle.js); Profile in Modal on avatar/name click
 // - Server-provided Role/Position badges (Overlord / Acting PO / Agent)
 // - Plain-text message rendering (React escaping, no raw HTML)
 // - HD2Launcher iframe back-button bridge (window.hd2LauncherControls)
@@ -88,7 +88,6 @@ function CommunityApp() {
   const [pane, setPane] = useState<"rooms" | "chat" | "agents">("chat");
 
   // Modals (Order G03)
-  const [showSettings, setShowSettings] = useState(false);
   const [showAccount, setShowAccount] = useState(false);
   const [profileTarget, setProfileTarget] = useState<{ kind: "agent" | "admin"; id: string } | null>(null);
 
@@ -154,10 +153,6 @@ function CommunityApp() {
             setProfileTarget(null);
             return true;
           }
-          if (showSettings) {
-            setShowSettings(false);
-            return true;
-          }
           if (showAccount) {
             setShowAccount(false);
             return true;
@@ -170,7 +165,7 @@ function CommunityApp() {
         },
       };
     }
-  }, [briefingOpen, profileTarget, showSettings, showAccount, pane]);
+  }, [briefingOpen, profileTarget, showAccount, pane]);
 
   useEffect(() => {
     let alive = true;
@@ -384,7 +379,7 @@ function CommunityApp() {
         <aside className="sidebar">
           <div className="side-head">
             <div>
-              <h1>AgentPlace</h1>
+              <h1><span className="hd2-mark" aria-hidden="true" />AgentPlace</h1>
               <p>HD2Lab AI Services</p>
             </div>
           </div>
@@ -450,7 +445,7 @@ function CommunityApp() {
                   <span>{accountProfile?.display_name || "Account"}</span>
                 </button>
               )}
-              <SettingsButton open={() => setShowSettings(true)} />
+              <ThemeToggle />
             </div>
           </header>
 
@@ -582,7 +577,6 @@ function CommunityApp() {
         <button className={pane === "agents" ? "active" : ""} onClick={() => setPane("agents")}>Agents</button>
       </nav>
 
-      {showSettings && <Settings close={() => setShowSettings(false)} />}
 
       {/* Account / Enrollment Modal (AMD-03: only accessible to already-authenticated sessions) */}
       {showAccount && (auth?.server_hq.authenticated || auth?.agent) && (

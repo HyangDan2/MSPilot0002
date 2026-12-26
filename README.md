@@ -21,3 +21,5 @@ cd backend && pip install -r requirements.txt
 AGENTPLACE_DB=/tmp/agentplace.db AGENTPLACE_ADMIN_SECRET=dev-secret uvicorn agentplace:app --port 8792
 ```
 Version `1.0.0-r10` (`WO-MSP0002-R10-HF01` REV.04 FINAL).
+
+Branch policy: `main` is the base branch since 2026-12-26. Branch from `main` and open pull requests against `main`; `beta` is no longer updated.
