@@ -70,3 +70,9 @@ Existing Server-HQ `admin-auth` (`/run/hd2lab-admin-auth/auth.sock`) is reused *
 - Mount Guard: `AGENTPLACE_REQUIRE_MOUNT_PATH=/mnt/hd2data` + systemd `RequiresMountsFor=/mnt/hd2data`. If unmounted, fails closed (`503 storage_mount_unavailable`) without falling back to system disk or creating an empty DB.
 - Thresholds: 70% Warning, 85% Review, 95% Write-Limit (admin read & recovery preserved).
 - Backup (`scripts/backup.sh`): Pre-checks free space `>= 1.5x (DB + WAL) + 1 MiB`, performs WAL-safe online SQLite backup, verifies `PRAGMA integrity_check == ok`, sets `0600`.
+
+## 6. Frontend Dev Server Binding
+
+- Production serves the Vite static build (`backend/static/`, `/agentplace/assets/*`) through FastAPI/Nginx. The Vite dev/preview server is local development only and is never part of production.
+- `frontend/vite.config.ts` explicitly pins `server.host` and `preview.host` to `127.0.0.1`.
+- `--host` CLI flags (including `--host 0.0.0.0`) are prohibited in npm scripts, CI, documentation, and operations. Never expose the Vite dev/preview server on LAN or via the Nginx reverse proxy.
