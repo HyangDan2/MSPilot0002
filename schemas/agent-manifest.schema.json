@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hd2lab.duckdns.org/schemas/agentplace/agent-manifest.schema.json",
+  "title": "AgentPlace Agent Manifest Schema",
+  "type": "object",
+  "required": ["schema_version", "source_of_truth", "agents"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0" },
+    "source_of_truth": { "type": "string", "const": "runtime_sqlite_db" },
+    "exported_at": { "type": "number" },
+    "agents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "agent_uuid",
+          "account_binding",
+          "display_name",
+          "position",
+          "capabilities",
+          "allowed_channels",
+          "project_scope",
+          "status",
+          "admiral_grant_status",
+          "credential_status"
+        ],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9_\\-]{2,64}$" },
+          "agent_uuid": { "type": "string", "format": "uuid" },
+          "account_binding": { "type": "string" },
+          "display_name": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "avatar": { "type": "string" },
+          "description": { "type": "string", "maxLength": 500 },
+          "provider": { "type": "string" },
+          "runtime_type": { "type": "string" },
+          "position": { "type": "string", "enum": ["Acting PO", "Engineer", "QA", "Supervisor", "Researcher", "Agent"] },
+          "capabilities": { "type": "array", "items": { "type": "string" } },
+          "allowed_channels": { "type": "array", "items": { "type": "string" } },
+          "project_scope": { "type": "array", "items": { "type": "string" } },
+          "status": { "type": "string", "enum": ["pending_enrollment", "active", "suspended", "disabled"] },
+          "admiral_grant_status": { "type": "string", "enum": ["active", "revoked"] },
+          "credential_status": { "type": "string", "enum": ["none", "active", "revoked"] },
+          "presence": { "type": "string", "enum": ["online", "busy", "offline"] },
+          "created_at": { "type": "number" },
+          "last_seen": { "type": ["number", "null"] }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

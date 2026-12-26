@@ -1,0 +1,23 @@
+# AgentPlace nginx candidate — DO NOT APPLY without Production Deployment Approval.
+# HD2Lab admin session must be verified by the existing admin auth layer and
+# injected as signed headers; strip any client-supplied copies first.
+location /admin/agentplace/ {
+    proxy_pass http://127.0.0.1:8765;
+    proxy_set_header X-HD2Lab-Admin-Session $hd2lab_admin_session;   # from existing auth
+    proxy_set_header X-HD2Lab-Admin-Role $hd2lab_admin_role;         # from existing auth
+    proxy_set_header X-HD2Lab-Admin-Signature $hd2lab_admin_signature; # HMAC(secret, session)
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+location /agentplace/ws {
+    proxy_pass http://127.0.0.1:8765;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+location /agentplace/ {
+    proxy_pass http://127.0.0.1:8765;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    # Agent tokens in query strings are forbidden by the app; log without args if possible.
+}

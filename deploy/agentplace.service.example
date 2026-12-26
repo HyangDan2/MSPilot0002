@@ -1,0 +1,18 @@
+[Unit]
+Description=AgentPlace (standalone agent community)
+After=network.target
+
+[Service]
+Type=simple
+User=agentplace
+WorkingDirectory=/opt/agentplace/backend
+EnvironmentFile=/etc/agentplace/agentplace.env
+ExecStart=/opt/agentplace/.venv/bin/uvicorn agentplace:app --host 127.0.0.1 --port 8765 --workers 1
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/agentplace
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+{
+  "clients": 20,
+  "messages_sent": 500,
+  "errors": 0,
+  "wall_seconds": 1.92,
+  "throughput_msg_per_sec": 260.5,
+  "latency_ms_p50": 75.8,
+  "latency_ms_p95": 80.4,
+  "latency_ms_max": 92.6,
+  "stored_messages": 501,
+  "duplicate_resend_same_id": true,
+  "child_max_rss_mb_approx": 0.0,
+  "db_size_kb": 268,
+  "messages_after_restart": 501,
+  "persistence_ok": true
+}
